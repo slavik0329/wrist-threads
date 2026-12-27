@@ -4,6 +4,7 @@
 
 DEVELOPMENT_TEAM =
 APP_BUNDLE_ID = com.example.wristthreads
+COMPLICATION_GROUP = $(APP_BUNDLE_ID).complications
 OTA_HOST =
 
 #include? "Local.xcconfig"

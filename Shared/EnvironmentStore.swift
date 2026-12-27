@@ -42,6 +42,8 @@ final class EnvironmentStore {
     let client = T3Client()
     @ObservationIgnored private let syncBridge = WatchSyncBridge.shared
     @ObservationIgnored private var snapshots: [String: CachedEnvironmentSnapshot] = [:]
+    // The on-disk inbox is truncated. Only full responses can establish complication totals.
+    private var refreshedAtByEnv: [String: Date] = [:]
     @ObservationIgnored private var sessions: [String: T3WebSocketSession] = [:]
     @ObservationIgnored private var connectingEnvIds: Set<String> = []
     @ObservationIgnored private var detailCache: [String: LoadedThreadDetail] = [:]
@@ -57,6 +59,7 @@ final class EnvironmentStore {
         if isDemo {
             self.environments = DemoData.environments
             self.snapshots = DemoData.snapshots()
+            self.refreshedAtByEnv = snapshots.mapValues(\.savedAt)
             for env in environments {
                 healthByEnv[env.id] = .live
             }
@@ -102,6 +105,17 @@ final class EnvironmentStore {
 
     func counts(for environmentId: String) -> EnvironmentThreadCounts {
         countsByEnv[environmentId] ?? .zero
+    }
+
+    var complicationStatus: ComplicationStatus? {
+        // A missing machine isn't an empty inbox. Age the total by the oldest response.
+        let dates = environments.compactMap { refreshedAtByEnv[$0.id] }
+        guard dates.count == environments.count, let oldest = dates.min() else { return nil }
+        return ComplicationStatus(
+            needsYou: countsByEnv.values.reduce(0) { $0 + $1.needsYou },
+            working: countsByEnv.values.reduce(0) { $0 + $1.running },
+            updatedAt: oldest
+        )
     }
 
     var newThreadEnvironments: [PairedEnvironment] {
@@ -184,6 +198,7 @@ final class EnvironmentStore {
         pendingEventsByEnv.removeValue(forKey: id)
         environments.removeAll { $0.id == id }
         snapshots.removeValue(forKey: id)
+        refreshedAtByEnv.removeValue(forKey: id)
         healthByEnv.removeValue(forKey: id)
         if selectedEnvironmentId == id {
             selectedEnvironmentId = nil
@@ -240,6 +255,7 @@ final class EnvironmentStore {
             connectingEnvIds.remove(removed)
             pendingEventsByEnv.removeValue(forKey: removed)
             snapshots.removeValue(forKey: removed)
+            refreshedAtByEnv.removeValue(forKey: removed)
             healthByEnv.removeValue(forKey: removed)
         }
         environments = incoming
@@ -635,15 +651,18 @@ final class EnvironmentStore {
     // MARK: - Snapshot Mutation, Coalescing & Derived Indexing
 
     func applySnapshot(_ snap: ShellSnapshotResponse, environmentId: String) {
+        guard environments.contains(where: { $0.id == environmentId }) else { return }
         // A poll started before a successful launch must not erase the new thread.
         guard snap.snapshotSequence >= (snapshots[environmentId]?.snapshotSequence ?? 0) else { return }
         pendingEventsByEnv.removeValue(forKey: environmentId)
+        let now = Date()
+        refreshedAtByEnv[environmentId] = now
         snapshots[environmentId] = CachedEnvironmentSnapshot(
             environmentId: environmentId,
             snapshotSequence: snap.snapshotSequence,
             projects: snap.projects,
             threads: snap.threads,
-            savedAt: Date()
+            savedAt: now
         )
         rebuildDerivedState()
         scheduleSaveCachedSnapshots()

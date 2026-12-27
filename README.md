@@ -18,6 +18,18 @@ This fork of [hezi/wrist-threads](https://github.com/hezi/wrist-threads) adds **
 
 The companion uses T3 Code's `orchestration.launchThread` RPC to send the first message and create its thread together. This flow uses the project's current checkout. It does not create a separate Git worktree.
 
+## Open WristThreads from your watch face
+
+Touch and hold the watch face, tap **Edit**, swipe to **Complications**, then tap a slot and choose **WristThreads**. Press the Digital Crown to save. Tap the complication to open the app, even before pairing.
+
+| Modular Compact | Utility |
+| :---: | :---: |
+| <img src="docs/screenshots/watch-complications.png" alt="Circular badge and rectangular WristThreads summary on Modular Compact" width="187" /> | <img src="docs/screenshots/watch-complications-utility.png" alt="Corner and inline WristThreads counts on Utility" width="187" /> |
+
+The **rectangular** slot shows **Needs you**, **Working**, and the last sync time. **Circular**, **corner**, and **inline** slots prioritize threads that need you, then show working threads if none need a response. The counts cover all paired machines, even when the inbox is filtered.
+
+The Watch app updates the counts while it's open. The complication shares only totals and a timestamp. It makes no network requests. Without a full sync from every machine in the last 15 minutes, the complication returns to a launcher. Tap it to refresh the inbox.
+
 ## What it does
 
 - **Thread inbox on your wrist:** Grouped into **Needs you**, **Working** (with a live ticking timer), **Active**, **Snoozed**, and **Settled**, with colored project monogram/emoji badges and multi-machine filter chips.
@@ -76,7 +88,9 @@ DEVELOPMENT_TEAM = YOUR_TEAM_ID
 APP_BUNDLE_ID = com.yourname.wristthreads
 ```
 
-All targets (`WristThreads`, `WristThreadsWatch`, `WristThreadsTests`), entitlements, and Keychain sharing read from `Local.xcconfig` automatically. If you use a free Apple ID without iCloud Keychain sharing, leave `DEVELOPMENT_TEAM` empty, select your Personal Team in Xcode's **Signing & Capabilities** tab, and WristThreads falls back cleanly to local Keychain + `WatchConnectivity` sync.
+All targets read from `Local.xcconfig` automatically. If you use a free Apple ID without iCloud Keychain sharing, leave `DEVELOPMENT_TEAM` empty, select your Personal Team in Xcode's **Signing & Capabilities** tab, and WristThreads falls back to local Keychain + `WatchConnectivity` sync.
+
+The Watch app and complication share a device-only Keychain item for the two counts and their timestamp. The extension has no access to the pairing Keychain group.
 
 ### 2. Generate the Xcode project
 
@@ -160,10 +174,12 @@ Shared/
   WatchSyncBridge.swift       WatchConnectivity credential sync & command/model relay
   KeychainStore.swift         Shared iCloud Keychain + local fallback
   EnvironmentStore.swift      Precomputed thread buckets, coalesced updates, and foreground polling
+  ComplicationStatus.swift    Watch-face counts, freshness, and local Keychain storage
   WatchMarkdownView.swift     Lightweight native SwiftUI Markdown renderer for watchOS
   T3Theme.swift / T3Icons.swift  T3 iOS palette, project monograms, and official provider logos
 iOS/                          Minimal companion app (QR scanner, pairing sheet, Watch sync)
 Watch/                        Apple Watch app (sidebar inbox, pending deck, thread screen, new thread and reply composers, snooze)
+Complications/                WidgetKit extension for circular, corner, inline, and rectangular slots
 Tests/                        Unit tests (thread creation, pairing, DPoP, fast ISO-8601 parsing, Markdown, tool formatting)
 WatchUITests/                 New thread flow on the watchOS simulator
 ```
