@@ -8,11 +8,25 @@ enum ConnectionHealth: Equatable, Sendable {
     case error(String)
 }
 
+struct InboxSync {
+    struct Issue: Identifiable {
+        let id: String
+        let machine: String
+        let reason: String
+        let lastSync: Date?
+        let connecting: Bool
+    }
+    let issues: [Issue]
+    let lastSync: Date?
+    var isCurrent: Bool { issues.isEmpty && lastSync != nil }
+}
+
 @MainActor
 @Observable
 final class EnvironmentStore {
     private static let snapshotCacheKey = "wristthreads_cached_snapshots_v2"
     private static let legacySnapshotCacheKey = "wristthreads_cached_snapshots_v1"
+    private static let visitsKey = "wristthreads_project_visits"
     private static let maxCachedThreadsPerEnv = 80
     private static let maxCachedPreviewChars = 240
 
@@ -36,6 +50,8 @@ final class EnvironmentStore {
     private(set) var settledThreads: [WatchThread] = []
     private(set) var countsByEnv: [String: EnvironmentThreadCounts] = [:]
     private(set) var projectsByEnv: [String: [ProjectShell]] = [:]
+    private var watchVisits: [String: ProjectVisit] = [:]
+    private var scratchIDs: [String: String] = [:]
     private(set) var modelsByEnv: [String: [AvailableModel]] = [:]
     private var threadsById: [String: WatchThread] = [:]
 
@@ -64,6 +80,7 @@ final class EnvironmentStore {
     @ObservationIgnored private var sessions: [String: T3WebSocketSession] = [:]
     @ObservationIgnored private var connectingEnvIds: Set<String> = []
     @ObservationIgnored private var detailCache: [String: LoadedThreadDetail] = [:]
+    @ObservationIgnored private var demoQueue: [String: [QueuedReply]] = [:]
     @ObservationIgnored private var pendingEventsByEnv: [String: [ShellStreamEvent]] = [:]
     @ObservationIgnored private var flushTask: Task<Void, Never>?
     @ObservationIgnored private var cacheSaveTask: Task<Void, Never>?
@@ -80,6 +97,12 @@ final class EnvironmentStore {
             for env in environments {
                 healthByEnv[env.id] = .live
             }
+            if ProcessInfo.processInfo.environment["WRISTTHREADS_SCREEN"] == "offline" {
+                selectedEnvironmentId = "env-mac"
+                snapshots.removeValue(forKey: "env-mac")
+                refreshedAtByEnv.removeValue(forKey: "env-mac")
+                healthByEnv["env-mac"] = .error("Machine unavailable")
+            }
             self.watchStatus = WatchSyncStatus(
                 isActivated: true,
                 isPaired: true,
@@ -92,6 +115,10 @@ final class EnvironmentStore {
         }
 
         self.environments = KeychainStore.loadEnvironments()
+        if let data = UserDefaults.standard.data(forKey: Self.visitsKey),
+           let visits = try? JSONDecoder().decode([String: ProjectVisit].self, from: data) {
+            watchVisits = visits
+        }
         self.snapshots = Self.loadCachedSnapshots()
         rebuildDerivedState()
 
@@ -139,14 +166,99 @@ final class EnvironmentStore {
         environments.filter { selectedEnvironmentId == nil || $0.id == selectedEnvironmentId }
     }
 
-    func suggestedModel(for project: ProjectShell, environmentId: String) -> ModelSelectionRecord? {
-        if let selection = project.defaultModelSelection, selection.resolvedInstanceId != nil {
+    func inboxSync(at now: Date) -> InboxSync {
+        let machines = newThreadEnvironments
+        let issues = machines.compactMap { env -> InboxSync.Issue? in
+            let health = healthByEnv[env.id] ?? .idle
+            let fresh = refreshedAtByEnv[env.id]
+            let saved = fresh ?? snapshots[env.id]?.savedAt
+            let reason: String
+            switch health {
+            case .connecting: reason = "Syncing…"
+            case .error(let message): reason = message.isEmpty ? "Connection failed" : message
+            case .idle: reason = "Waiting for sync"
+            case .live:
+                // Five missed foreground polling intervals. Cached snapshots never prove freshness.
+                if let fresh, (0..<30).contains(now.timeIntervalSince(fresh)) { return nil }
+                reason = "Updates delayed"
+            }
+            return InboxSync.Issue(id: env.id, machine: env.label, reason: reason,
+                                   lastSync: saved == .distantPast ? nil : saved, connecting: health == .connecting)
+        }
+        return InboxSync(issues: issues, lastSync: machines.compactMap { refreshedAtByEnv[$0.id] }.min())
+    }
+
+    func recordVisit(threadId: String) {
+        guard let thread = thread(for: threadId) else { return }
+        recordVisit(projectId: thread.shell.projectId, environmentId: thread.environmentId)
+    }
+
+    func recordVisit(projectId: String, environmentId: String, at date: Date = Date()) {
+        guard projectsByEnv[environmentId]?.contains(where: { $0.id == projectId }) == true else { return }
+        watchVisits[environmentId] = ProjectVisit(projectId: projectId, date: date)
+        saveVisits()
+    }
+
+    private func saveVisits() {
+        if !isDemo, let data = try? JSONEncoder().encode(watchVisits) {
+            UserDefaults.standard.set(data, forKey: Self.visitsKey)
+        }
+    }
+
+    var lastViewedProject: ProjectDestination? {
+        var mostRecent: (destination: ProjectDestination, date: Date)?
+        for env in newThreadEnvironments {
+            let projects = projectsByEnv[env.id] ?? []
+            func consider(_ id: String, at date: Date) {
+                guard date > (mostRecent?.date ?? .distantPast),
+                      let project = projects.first(where: { $0.id == id }) else { return }
+                mostRecent = (ProjectDestination(env, project: project), date)
+            }
+            if let visit = watchVisits[env.id] { consider(visit.projectId, at: visit.date) }
+            for shell in snapshots[env.id]?.threads ?? [] where !shell.isDeleted {
+                if let date = shell.lastVisitedAt.flatMap(T3DateParser.parse) {
+                    consider(shell.projectId, at: date)
+                }
+            }
+        }
+        return mostRecent?.destination
+    }
+
+    private func isScratch(_ project: ProjectShell, environmentId: String) -> Bool {
+        if let id = scratchIDs[environmentId] { return id == project.id }
+        // De-duplicate T3's built-in row before the first projects.ensureScratch response.
+        // Never use the name or a path guess as a launch target.
+        let path = project.workspaceRoot?.replacingOccurrences(of: "\\", with: "/") ?? ""
+        return path.hasSuffix("/.t3/scratch") ||
+            (path.hasSuffix("/scratch") && project.title.lowercased() == "no project")
+    }
+
+    func ensureScratchProject(environmentId: String) async throws -> String {
+        guard environments.contains(where: { $0.id == environmentId }) else { throw RPCError.notConnected }
+        let id: String
+        if isDemo {
+            id = "demo-scratch"
+        } else {
+            #if os(watchOS)
+            id = try await syncBridge.relayEnsureScratch(environmentId: environmentId)
+            #else
+            id = try await T3CommandRelay.shared.ensureScratch(environmentId: environmentId)
+            #endif
+        }
+        scratchIDs[environmentId] = id
+        rebuildDerivedState()
+        return id
+    }
+
+    func suggestedModel(for project: ProjectShell?, environmentId: String) -> ModelSelectionRecord? {
+        let project = project ?? snapshots[environmentId]?.projects.first { isScratch($0, environmentId: environmentId) }
+        if let selection = project?.defaultModelSelection, selection.resolvedInstanceId != nil {
             return selection
         }
         let recent = snapshots[environmentId]?.threads.filter {
             $0.isVisibleInInbox && $0.lineage?.isSubagent != true && $0.modelSelection?.resolvedInstanceId != nil
         } ?? []
-        let inProject = recent.filter { $0.projectId == project.id }
+        let inProject = recent.filter { $0.projectId == project?.id }
         return (inProject.isEmpty ? recent : inProject).max { $0.updatedDate < $1.updatedDate }?.modelSelection
     }
 
@@ -217,6 +329,8 @@ final class EnvironmentStore {
         snapshots.removeValue(forKey: id)
         refreshedAtByEnv.removeValue(forKey: id)
         healthByEnv.removeValue(forKey: id)
+        scratchIDs.removeValue(forKey: id)
+        if watchVisits.removeValue(forKey: id) != nil { saveVisits() }
         if selectedEnvironmentId == id {
             selectedEnvironmentId = nil
         }
@@ -274,8 +388,13 @@ final class EnvironmentStore {
             snapshots.removeValue(forKey: removed)
             refreshedAtByEnv.removeValue(forKey: removed)
             healthByEnv.removeValue(forKey: removed)
+            scratchIDs.removeValue(forKey: removed)
+            if watchVisits.removeValue(forKey: removed) != nil { saveVisits() }
         }
         environments = incoming
+        if let selectedEnvironmentId, !nextIds.contains(selectedEnvironmentId) {
+            self.selectedEnvironmentId = nil
+        }
         rebuildDerivedState()
         KeychainStore.saveEnvironments(incoming)
         scheduleSaveCachedSnapshots()
@@ -286,6 +405,10 @@ final class EnvironmentStore {
 
     func connectAll(force: Bool = false) async {
         guard !isDemo else { return }
+        #if os(watchOS)
+        // Keep retrying even if no machine was reachable at launch.
+        startFallbackPollingIfNeeded()
+        #endif
         let targets = environments.filter { env in
             if connectingEnvIds.contains(env.id) { return false }
             if !force, sessions[env.id] != nil, healthByEnv[env.id] == .live {
@@ -336,7 +459,12 @@ final class EnvironmentStore {
     }
 
     func refreshEnvironment(_ initialEnv: PairedEnvironment) async {
-        guard !isDemo else { return }
+        if isDemo {
+            guard ProcessInfo.processInfo.environment["WRISTTHREADS_SCREEN"] == "offline" else { return }
+            applySnapshot(.init(schemaVersion: nil, snapshotSequence: 1, projects: [], threads: [],
+                                archivedThreads: nil), environmentId: initialEnv.id)
+            return
+        }
         healthByEnv[initialEnv.id] = .connecting
         var env = initialEnv
         do {
@@ -346,7 +474,6 @@ final class EnvironmentStore {
             }
             let snap = try await client.fetchShellSnapshot(for: env)
             applySnapshot(snap, environmentId: env.id)
-            healthByEnv[env.id] = .live
         } catch {
             healthByEnv[env.id] = .error(error.localizedDescription)
         }
@@ -368,12 +495,8 @@ final class EnvironmentStore {
             }
             let snap = try await client.fetchShellSnapshot(for: env)
             applySnapshot(snap, environmentId: envId)
-            healthByEnv[envId] = .live
 
-            #if os(watchOS)
-            // Watch handles all reads directly over HTTPS (Apple TN3135 blocks direct watchOS WebSockets).
-            startFallbackPollingIfNeeded()
-            #else
+            #if !os(watchOS)
             try await openWebSocket(for: env, afterSequence: snap.snapshotSequence)
             #endif
         } catch {
@@ -388,23 +511,25 @@ final class EnvironmentStore {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(6))
                 guard !Task.isCancelled, let self else { break }
-                for env in self.environments {
-                    if let snap = try? await self.client.fetchShellSnapshot(for: env) {
-                        self.applySnapshot(snap, environmentId: env.id)
-                        self.healthByEnv[env.id] = .live
+                await withTaskGroup(of: Void.self) { group in
+                    for env in self.environments where !self.connectingEnvIds.contains(env.id) {
+                        group.addTask { await self.refreshEnvironmentById(env.id) }
                     }
                 }
             }
-            self?.fallbackPollTask = nil
         }
         #endif
     }
 
     private func refreshEnvironmentById(_ environmentId: String) async {
         guard let env = environments.first(where: { $0.id == environmentId }) else { return }
-        if let snap = try? await client.fetchShellSnapshot(for: env) {
+        do {
+            let snap = try await client.fetchShellSnapshot(for: env)
+            guard !Task.isCancelled else { return }
             applySnapshot(snap, environmentId: env.id)
-            healthByEnv[env.id] = .live
+        } catch {
+            guard !Task.isCancelled, environments.contains(where: { $0.id == environmentId }) else { return }
+            healthByEnv[env.id] = .error(error.localizedDescription)
         }
     }
 
@@ -483,22 +608,34 @@ final class EnvironmentStore {
 
     func loadThreadDetail(for thread: WatchThread) async throws -> LoadedThreadDetail {
         if isDemo {
-            let detail = DemoData.detail(for: thread.threadId)
-            if detail.pendingRequest != nil, self.thread(for: thread.id)?.shell.needsAttention == false {
-                return LoadedThreadDetail(latestMessages: detail.latestMessages, pendingRequest: nil)
+            if thread.threadId == "t-sync", thread.shell.status == "completed" {
+                return LoadedThreadDetail(latestMessages: [
+                    ConversationMessageRecord(id: "final", role: "assistant", text: "Final checks passed.",
+                                              createdAt: nil, updatedAt: nil)
+                ], pendingRequest: nil)
             }
-            return detail
+            let detail = DemoData.detail(for: thread.threadId)
+            return LoadedThreadDetail(
+                latestMessages: detail.latestMessages, queuedReplies: demoQueue[thread.id] ?? [],
+                pendingRequest: thread.shell.needsAttention ? detail.pendingRequest : nil, activeWork: detail.activeWork
+            )
         }
         guard let env = environments.first(where: { $0.id == thread.environmentId }) else {
             throw RPCError.notConnected
         }
         let detail = try await client.fetchThreadDetail(for: env, threadId: thread.threadId)
+        try Task.checkCancellation()
         detailCache[thread.id] = detail
         return detail
     }
 
     func cachedDetail(for threadId: String) -> LoadedThreadDetail? {
         detailCache[threadId]
+    }
+
+    func finishDemoRun(_ thread: WatchThread) {
+        guard isDemo else { return }
+        mutateDemoThread(thread) { $0.clearingPendingRequest(newStatus: "completed") }
     }
 
     func settle(_ thread: WatchThread) async throws {
@@ -616,7 +753,9 @@ final class EnvironmentStore {
 
     func startThread(_ launch: ThreadLaunch) async throws -> String {
         let envId = launch.environmentId
-        guard projectsByEnv[envId]?.contains(where: { $0.id == launch.projectId }) == true else {
+        let scratch = scratchIDs[envId] == launch.projectId && launch.workspace == .current
+        guard environments.contains(where: { $0.id == envId }),
+              scratch || projectsByEnv[envId]?.contains(where: { $0.id == launch.projectId }) == true else {
             throw RPCError.serverFailure("Project unavailable. Choose another project.")
         }
         let watchId = "\(envId)::\(launch.threadId)"
@@ -636,14 +775,19 @@ final class EnvironmentStore {
             #endif
         }
 
-        guard let current = snapshots[envId] else { throw RPCError.notConnected }
+        guard environments.contains(where: { $0.id == envId }) else { throw RPCError.notConnected }
+        let current = snapshots[envId]
         if thread(for: watchId) == nil {
+            var projects = current?.projects ?? []
+            if scratch && !projects.contains(where: { $0.id == launch.projectId }) {
+                projects.append(ProjectShell(id: launch.projectId, title: "No Project", workspaceRoot: nil, archivedAt: nil))
+            }
             snapshots[envId] = CachedEnvironmentSnapshot(
                 environmentId: envId,
-                snapshotSequence: max(current.snapshotSequence, receipt.sequence ?? 0),
-                projects: current.projects,
-                threads: current.threads + [launch.initialShell()],
-                savedAt: Date()
+                snapshotSequence: max(current?.snapshotSequence ?? 0, receipt.sequence ?? 0),
+                projects: projects,
+                threads: (current?.threads ?? []) + [launch.initialShell()],
+                savedAt: current?.savedAt ?? .distantPast
             )
             rebuildDerivedState()
             scheduleSaveCachedSnapshots()
@@ -657,16 +801,29 @@ final class EnvironmentStore {
     func sendMessage(
         _ thread: WatchThread,
         text: String,
+        delivery: ReplyDelivery,
         modelSelection: ModelSelectionRecord? = nil
     ) async throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        guard let current = self.thread(for: thread.id) else { throw RPCError.notConnected }
+        switch delivery {
+        case .steer(let runId) where current.shell.steerableRunId != runId:
+            throw RPCError.serverFailure("That run changed. Review your reply and send again.")
+        case .queue where current.shell.activeRunId != thread.shell.activeRunId || !current.shell.needsDeliveryChoice:
+            throw RPCError.serverFailure("That run changed. Review your reply and send again.")
+        case .start where current.shell.needsDeliveryChoice:
+            throw RPCError.serverFailure("A run started. Choose how to send your reply.")
+        default: break
+        }
         if isDemo {
             if ProcessInfo.processInfo.environment["WRISTTHREADS_REPLY_FAILURE"] == "1" {
                 throw RPCError.serverFailure("Phone unavailable")
             }
-            mutateDemoThread(thread) { old in
-                old.clearingPendingRequest(newStatus: "running")
+            if delivery == .queue {
+                demoQueue[thread.id, default: []].append(QueuedReply(id: UUID().uuidString, text: trimmed))
+            } else {
+                mutateDemoThread(current) { $0.clearingPendingRequest(newStatus: "running") }
             }
             return
         }
@@ -675,9 +832,20 @@ final class EnvironmentStore {
             command: T3Commands.sendMessage(
                 threadId: thread.threadId,
                 text: trimmed,
-                activeRunId: thread.shell.activeRunId,
+                delivery: delivery,
                 modelSelection: modelSelection
             )
+        )
+    }
+
+    func cancelQueuedReply(_ reply: QueuedReply, in thread: WatchThread) async throws {
+        if isDemo {
+            demoQueue[thread.id]?.removeAll { $0.id == reply.id }
+            return
+        }
+        try await dispatchCommand(
+            environmentId: thread.environmentId,
+            command: T3Commands.cancelQueuedReply(threadId: thread.threadId, runId: reply.id)
         )
     }
 
@@ -703,6 +871,7 @@ final class EnvironmentStore {
         pendingEventsByEnv.removeValue(forKey: environmentId)
         let now = Date()
         refreshedAtByEnv[environmentId] = now
+        healthByEnv[environmentId] = .live
         snapshots[environmentId] = CachedEnvironmentSnapshot(
             environmentId: environmentId,
             snapshotSequence: snap.snapshotSequence,
@@ -870,7 +1039,7 @@ final class EnvironmentStore {
                 projectMap[proj.id] = proj
             }
 
-            nextProjects[env.id] = snap.projects.filter { $0.archivedAt == nil }.sorted { lhs, rhs in
+            nextProjects[env.id] = snap.projects.filter { $0.archivedAt == nil && !isScratch($0, environmentId: env.id) }.sorted { lhs, rhs in
                 if (lhs.pinnedAt != nil) != (rhs.pinnedAt != nil) { return lhs.pinnedAt != nil }
                 return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
             }
@@ -1032,6 +1201,7 @@ private extension ThreadShell {
             latestRunStartedAt: latestRunStartedAt,
             pendingRuntimeRequest: pendingRuntimeRequest,
             latestVisibleMessage: clipped,
+            lastVisitedAt: lastVisitedAt,
             lastError: lastError,
             updatedAt: updatedAt,
             createdAt: createdAt,
@@ -1068,6 +1238,7 @@ private extension ThreadShell {
             latestRunStartedAt: latestRunStartedAt,
             pendingRuntimeRequest: pendingRuntimeRequest,
             latestVisibleMessage: latestVisibleMessage,
+            lastVisitedAt: lastVisitedAt,
             lastError: lastError,
             updatedAt: updatedAt,
             createdAt: createdAt,
@@ -1097,6 +1268,7 @@ private extension ThreadShell {
             latestRunStartedAt: latestRunStartedAt,
             pendingRuntimeRequest: nil,
             latestVisibleMessage: latestVisibleMessage,
+            lastVisitedAt: lastVisitedAt,
             lastError: lastError,
             updatedAt: T3DateParser.formatISO(Date()),
             createdAt: createdAt,

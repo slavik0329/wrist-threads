@@ -13,6 +13,10 @@ struct ThreadDetailView: View {
     @State private var showActionsSheet = false
     @State private var expandedMessageIds: Set<String> = []
     @State private var reply = ReplyDraft()
+    @State private var deliveryChoice: WatchThread?
+    @State private var queuedToCancel: QueuedReply?
+    @State private var deliveryNotice: String?
+    @State private var loadGeneration = 0
     @State private var selectedModel: ModelSelectionRecord?
     @State private var loadError: String?
     @State private var errorMessage: String?
@@ -20,6 +24,12 @@ struct ThreadDetailView: View {
 
     private var thread: WatchThread? {
         store.thread(for: threadId)
+    }
+
+    private var completedReply: ConversationMessageRecord? {
+        guard thread?.shell.status == "completed", let last = detail?.latestMessages.last,
+              last.role == "assistant" else { return nil }
+        return last
     }
 
     var body: some View {
@@ -48,6 +58,10 @@ struct ThreadDetailView: View {
                         if thread.shell.isRunning {
                             liveWorkCard(thread)
                                 .id("work-card")
+                        }
+
+                        if let replies = detail?.queuedReplies, !replies.isEmpty {
+                            queuedSection(replies)
                         }
 
                         composerSection(thread)
@@ -80,7 +94,13 @@ struct ThreadDetailView: View {
                     scrollToInitialTarget(proxy: proxy)
                 }
             }
+            .onChange(of: completedReply) { _, last in
+                // Removing the work card can leave only the composer in view.
+                guard last != nil, reply.text.isEmpty, thread?.shell.needsAttention == false else { return }
+                DispatchQueue.main.async { proxy.scrollTo("latest-msg", anchor: .top) }
+            }
             .onAppear {
+                store.recordVisit(threadId: threadId)
                 if DemoData.isEnabled {
                     let screen = ProcessInfo.processInfo.environment["WRISTTHREADS_SCREEN"]
                     if screen == "models" {
@@ -166,23 +186,61 @@ struct ThreadDetailView: View {
                 )
             }
         }
-        .task(id: thread?.shell.pendingRuntimeRequest?.id) {
-            await reloadDetail()
-        }
-        .task(id: threadId) {
-            if let thread {
-                await store.loadModels(for: thread.environmentId)
+        .sheet(item: $deliveryChoice) { target in
+            ScrollView {
+                VStack(spacing: 6) {
+                    if let runId = target.shell.steerableRunId {
+                        Button("Steer now") {
+                            deliveryChoice = nil
+                            sendDraft(target, delivery: .steer(runId: runId))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(T3Theme.primary)
+                    } else {
+                        Text("Steering unavailable for this turn.").font(.caption2)
+                    }
+                    Button("Queue next") {
+                        deliveryChoice = nil
+                        sendDraft(target, delivery: .queue)
+                    }
+                    Text(reply.text).font(.caption).fixedSize(horizontal: false, vertical: true)
+                    Button("Cancel", role: .cancel) { deliveryChoice = nil }
+                }
             }
         }
-        // Live-poll detail directly from Watch over HTTPS while the agent is actively working.
-        .task(id: "\(threadId)::\(thread?.shell.isRunning ?? false)") {
-            guard !DemoData.isEnabled, thread?.shell.isRunning == true else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(3))
-                guard !Task.isCancelled, thread?.shell.isRunning == true else { break }
-                if let t = thread, let fresh = try? await store.loadThreadDetail(for: t) {
-                    detail = fresh
+        .alert("Remove queued reply?", isPresented: Binding(
+            get: { queuedToCancel != nil }, set: { if !$0 { queuedToCancel = nil } }
+        ), presenting: queuedToCancel) { queued in
+            Button("Remove", role: .destructive) {
+                guard let thread else { return }
+                runAction {
+                    try await store.cancelQueuedReply(queued, in: thread)
+                    deliveryNotice = nil
+                    await reloadDetail()
                 }
+            }
+            Button("Keep", role: .cancel) {}
+        } message: { queued in
+            Text(queued.text)
+        }
+        .task(id: threadId) {
+            if let thread { await store.loadModels(for: thread.environmentId) }
+        }
+        .task(id: thread?.shell.detailRefreshKey) {
+            // Every state change (including running -> completed) gets one immediate fetch.
+            await reloadDetail()
+            if DemoData.isEnabled {
+                if ProcessInfo.processInfo.environment["WRISTTHREADS_SCREEN"] == "finishing",
+                   let thread, thread.shell.isRunning {
+                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    store.finishDemoRun(thread)
+                }
+                return
+            }
+            while !Task.isCancelled, thread?.shell.isRunning == true {
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                guard !Task.isCancelled, thread?.shell.isRunning == true else { return }
+                await reloadDetail()
             }
         }
     }
@@ -263,9 +321,10 @@ struct ThreadDetailView: View {
             ProgressView()
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
-        } else if let loadError {
+        }
+        if let loadError {
             VStack(alignment: .leading, spacing: 5) {
-                Label(loadError, systemImage: "wifi.exclamationmark")
+                Label("Couldn’t refresh. \(loadError)", systemImage: "wifi.exclamationmark")
                     .font(.caption2)
                     .foregroundStyle(T3Theme.approval)
                 Button("Retry") {
@@ -407,6 +466,25 @@ struct ThreadDetailView: View {
         )
     }
 
+    private func queuedSection(_ replies: [QueuedReply]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Queued (\(replies.count))").font(.caption2.bold()).foregroundStyle(T3Theme.secondary)
+            ForEach(replies) { queued in
+                Button {
+                    queuedToCancel = queued
+                } label: {
+                    HStack {
+                        Text(queued.text).font(.caption).lineLimit(3).multilineTextAlignment(.leading)
+                        Spacer()
+                        Image(systemName: "xmark.circle").foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityLabel("Cancel queued reply, \(queued.text)")
+                .disabled(isBusy || loadError != nil)
+            }
+        }
+    }
+
     // MARK: - Bottom T3 Composer (Reply box + Dictate + Send/Stop + Model picker)
 
     private func composerSection(_ thread: WatchThread) -> some View {
@@ -415,9 +493,15 @@ struct ThreadDetailView: View {
         let activeModelName = activeSelection?.composerLabel(in: store.models(for: thread.environmentId)) ?? "Model"
 
         return VStack(alignment: .leading, spacing: 6) {
+            if let deliveryNotice {
+                Text(deliveryNotice).font(.caption2).foregroundStyle(T3Theme.done)
+            }
             TextField("Reply…", text: $reply.text)
+                .onChange(of: reply.text) { _, text in
+                    if !text.isEmpty { deliveryNotice = nil }
+                }
                 .onSubmit {
-                    sendDraft(thread)
+                    requestSend(thread)
                 }
 
             HStack(spacing: 6) {
@@ -429,7 +513,7 @@ struct ThreadDetailView: View {
                     let clean = dictated.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !clean.isEmpty else { return }
                     reply.text = clean
-                    sendDraft(thread)
+                    requestSend(thread)
                 }
                 .buttonStyle(.bordered)
                 .tint(T3Theme.secondary)
@@ -452,7 +536,7 @@ struct ThreadDetailView: View {
                     .disabled(isBusy)
                 } else {
                     Button {
-                        sendDraft(thread)
+                        requestSend(thread)
                     } label: {
                         Label("Send", systemImage: "arrow.up")
                             .labelStyle(.iconOnly)
@@ -503,13 +587,28 @@ struct ThreadDetailView: View {
 
     // MARK: - Helpers
 
-    private func sendDraft(_ thread: WatchThread) {
+    private func requestSend(_ thread: WatchThread) {
+        guard !isBusy, !reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let current = store.thread(for: thread.id) else { return }
+        if current.shell.needsDeliveryChoice {
+            deliveryChoice = current
+        } else {
+            sendDraft(current, delivery: .start)
+        }
+    }
+
+    private func sendDraft(_ thread: WatchThread, delivery: ReplyDelivery) {
         guard !isBusy, let message = reply.beginSend() else { return }
         let modelToUse = selectedModel
         runAction {
             do {
-                try await store.sendMessage(thread, text: message, modelSelection: modelToUse)
+                try await store.sendMessage(thread, text: message, delivery: delivery, modelSelection: modelToUse)
                 reply.finishSend(accepted: true)
+                switch delivery {
+                case .steer: deliveryNotice = "Steer requested"
+                case .queue: deliveryNotice = "Queue requested"
+                case .start: deliveryNotice = nil
+                }
                 await reloadDetail()
             } catch {
                 reply.finishSend(accepted: false)
@@ -524,16 +623,18 @@ struct ThreadDetailView: View {
             // Cached messages can render immediately. Wait for fresh decisions.
             detail = LoadedThreadDetail(latestMessages: cached.latestMessages, pendingRequest: nil, activeWork: cached.activeWork)
         }
+        loadGeneration += 1
+        let generation = loadGeneration
         isLoading = true
-        loadError = nil
-        defer { isLoading = false }
+        defer { if generation == loadGeneration { isLoading = false } }
         do {
             let fresh = try await store.loadThreadDetail(for: thread)
-            if !Task.isCancelled { detail = fresh }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
+            detail = fresh
+            loadError = nil
         } catch {
-            if detail == nil {
-                loadError = error.localizedDescription
-            }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
+            loadError = error.localizedDescription
         }
     }
 

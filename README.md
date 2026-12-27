@@ -12,13 +12,19 @@ Start and triage threads, read Markdown replies, watch live thinking and tool ca
 
 This fork of [hezi/wrist-threads](https://github.com/hezi/wrist-threads) adds **New Thread** at the top of the paired Watch inbox. Install both the iPhone and Watch apps from this fork. Keep your iPhone in range for sending.
 
-1. Tap **New Thread** and pick a project. The inbox machine filter applies here too. **All** groups projects by machine. Pinned projects appear first, and projects with no threads are available.
+1. Tap **New Thread**. **No Project** comes first and starts a conversation in its own T3-managed folder. With multiple machines visible, choose the machine next. The most recently viewed named project on a visible machine appears directly below **No Project**. Visits in T3 and on the Watch count. Remaining projects are grouped by machine with pinned projects first, including projects with no threads.
 2. Tap **First message** to dictate or type. Review the text and tap the model to change it. The Watch suggests the project's model from the T3 snapshot, then the most recently used model in the project or on that machine. If there's no suggestion, tap **Model**.
 3. Tap **Thinking** at the top of the model picker to change the current model’s effort. When switching to a model that supports effort, choose a level or **Default**. Larger catalogs include **Find model** and provider lists. The same picker works for replies. The paired iPhone supplies supported levels from T3, so update both apps.
-4. Tap **Current Branch** to choose where the thread runs. **Current Branch** uses the project folder. **New Worktree** asks T3 to create a separate Git worktree from the current local commit (`HEAD`), excluding uncommitted changes. This requires a Git project with a commit.
+4. For a named project, tap **Current Branch** to choose where the thread runs. **Current Branch** uses the project folder. **New Worktree** asks T3 to create a separate Git worktree from the current local commit (`HEAD`), excluding uncommitted changes. This requires a Git project with a commit.
 5. Tap the blue **↑ Send** button. New threads request **Full Access** in either workspace, so the agent can edit files and run commands without waiting for approval. The Watch opens the new thread. If sending fails, the draft stays open. Retry with the same text, model, effort and workspace to reuse the request IDs.
 
-The companion uses T3 Code's `orchestration.launchThread` RPC to send the first message and create its thread together.
+The companion uses T3 Code's `orchestration.launchThread` RPC to send the first message and create its thread together. For **No Project**, it resolves the built-in project with `projects.ensureScratch` when you send. Update the paired iPhone app along with the Watch for this feature.
+
+## Reply while an agent works
+
+Type or dictate a follow-up. During a running turn, choose **Steer now** to ask T3 to apply the message to that turn or **Queue next** to send it as a separate turn. Steering depends on the provider. While the agent is starting or waiting for input, the Watch offers queueing only. Tap a queued reply above the composer and choose **Remove** to cancel it before it starts. If the run changes before you steer, the Watch keeps the draft so you can review it.
+
+The thread refreshes again when a run finishes. If it can't fetch the latest response, tap **Retry**. The inbox reports connectivity and last sync for the selected machines. It shows **All caught up** only when all of them have synced successfully in the past 30 seconds.
 
 ## Open WristThreads from your watch face
 
@@ -35,7 +41,7 @@ The Watch app updates the counts while it's open. The complication shares only t
 ## What it does
 
 - **Thread inbox on your wrist:** Grouped into **Needs you**, **Working** (with a live ticking timer), **Active**, **Snoozed**, and **Settled**, with colored project monogram/emoji badges and multi-machine filter chips.
-- **Approvals and questions** — Open a **Needs you** row or respond in the thread. Expand long requests to see the full command before deciding. If details or decisions are missing, tap **Refresh**. For grouped questions, use **Next** and **Back** to review your choices, then **Send** once for the whole group.
+- **Approvals and questions** — Open a **Needs you** row or respond in the thread. Expand long requests to see the full command before deciding. If details or decisions are missing, tap **Refresh**. Questions show option descriptions. Use **Other answer** to dictate or type a custom response unless the question explicitly disallows one. For grouped questions, use **Next** and **Back** to review your choices, then **Send** once for the whole group.
 - **Reply drafts** — A failed send keeps your text editable while the thread stays open. If delivery timed out, check the conversation before sending again.
 - **Full thread view:** Renders Markdown (headings, bold, italic, lists, inline code, fenced code blocks), shows live thinking summaries and human-readable tool activity (e.g. `Waiting for a thread`, `Editing ThreadDetailView.swift`), and refreshes automatically while a run is active.
 - **Reply, dictate, switch models, or stop:** Reply via dictation, scribble, or Watch keyboard; switch models using a picker with official provider logos (Claude, Codex/OpenAI, Antigravity, Gemini, Cursor, Grok, OpenCode, Kiro, OpenRouter); or stop a running agent with one tap.
@@ -144,7 +150,7 @@ WristThreads accepts all standard T3 Code pairing formats:
 You can preview the full UI in the Xcode Simulator without connecting to a live server by setting the environment variable `WRISTTHREADS_DEMO=1`:
 
 - `WRISTTHREADS_DEMO=1` opens the Watch inbox or iPhone companion with sample environments and threads.
-- Optional `WRISTTHREADS_SCREEN` values for Watch simulator testing: `new` (project picker), `deck`, `questions`, `running`, `composer`, `models`, `context`, `detail`.
+- For Watch simulator testing, set `WRISTTHREADS_SCREEN` to `new` (project picker), `deck`, `questions`, `running`, `finishing`, `offline`, `composer`, `models`, `context`, or `detail`.
 
 Run the unit test suite:
 
@@ -156,7 +162,7 @@ xcodebuild test \
   CODE_SIGNING_ALLOWED=NO
 ```
 
-To test the complete Watch flow in demo mode, select the **WristThreadsWatch** scheme, choose a watchOS simulator, and press **Cmd + U**. The UI tests cover new threads, thinking effort, workspace choice, settling, approvals, grouped questions and failed replies. They make no live T3 requests.
+To test the complete Watch flow in demo mode, select the **WristThreadsWatch** scheme, choose a watchOS simulator, and press **Cmd + U**. The UI tests cover new threads with and without a project, thinking effort, workspace choice, settling, approvals, grouped questions, failed steering, queue removal, final replies and offline recovery. They make no live T3 requests.
 
 ## Troubleshooting
 

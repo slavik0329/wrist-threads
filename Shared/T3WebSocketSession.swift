@@ -372,6 +372,30 @@ actor T3WebSocketSession {
     }
 }
 
+enum ReplyDelivery: Equatable, Sendable {
+    case start
+    case steer(runId: String)
+    case queue
+
+    var dispatchMode: [String: String] {
+        switch self {
+        case .start: return ["type": "start_immediately"]
+        case .steer(let runId): return ["type": "steer_active", "targetRunId": runId]
+        case .queue: return ["type": "queue_after_active"]
+        }
+    }
+}
+
+extension ThreadShell {
+    var needsDeliveryChoice: Bool { activeRunId != nil || isRunning || needsAttention }
+
+    var steerableRunId: String? {
+        guard let activeRunId, !activeRunId.isEmpty, !needsAttention,
+              status == "running" || activityRunStatus == "running" else { return nil }
+        return activeRunId
+    }
+}
+
 /// Pure builders for T3 Code Orchestration V2 `orchestration.dispatchCommand` payloads.
 enum T3Commands {
     static func newCommandId() -> String {
@@ -449,12 +473,9 @@ enum T3Commands {
     static func sendMessage(
         threadId: String,
         text: String,
-        activeRunId: String?,
+        delivery: ReplyDelivery,
         modelSelection: ModelSelectionRecord? = nil
     ) -> [String: Any] {
-        let dispatchMode: [String: Any] = activeRunId != nil
-            ? ["type": "queue_after_active"]
-            : ["type": "start_immediately"]
         var cmd: [String: Any] = [
             "type": "message.dispatch",
             "commandId": newCommandId(),
@@ -464,12 +485,17 @@ enum T3Commands {
             "creationSource": "mobile",
             "text": text,
             "attachments": [],
-            "dispatchMode": dispatchMode,
+            "dispatchMode": delivery.dispatchMode,
         ]
+        if delivery == .queue { cmd["explicitQueue"] = true }
         if let modelSelection {
             cmd["modelSelection"] = modelSelection.payload
         }
         return cmd
+    }
+
+    static func cancelQueuedReply(threadId: String, runId: String) -> [String: Any] {
+        ["type": "queued-run.cancel", "commandId": newCommandId(), "threadId": threadId, "runId": runId]
     }
 
     static func stopThread(threadId: String, activeRunId: String?) -> [String: Any] {
@@ -547,6 +573,15 @@ actor T3CommandRelay {
     func execute(environmentId: String, commandJson: String) async throws {
         let command = try T3Commands.decodeFromJSONString(commandJson)
         _ = try await callRPC(environmentId: environmentId, tag: "orchestration.dispatchCommand", payload: command)
+    }
+
+    func ensureScratch(environmentId: String) async throws -> String {
+        struct Scratch: Decodable { let projectId: String }
+        guard let data = try await callRPC(environmentId: environmentId, tag: "projects.ensureScratch", payload: [String: String]()),
+              let scratch = try? JSONDecoder().decode(Scratch.self, from: data), !scratch.projectId.isEmpty else {
+            throw RPCError.serverFailure("T3 couldn't open No Project.")
+        }
+        return scratch.projectId
     }
 
     func launchThread(environmentId: String, commandJson: String) async throws -> ThreadLaunchReceipt {

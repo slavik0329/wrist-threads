@@ -6,34 +6,77 @@ struct NewThreadSheet: View {
     let onStarted: (String) -> Void
 
     var body: some View {
+        let machines = store.newThreadEnvironments
+        let recent = store.lastViewedProject
         NavigationStack {
             List {
-                ForEach(store.newThreadEnvironments) { env in
-                    Section(env.label) {
-                        let projects = store.projectsByEnv[env.id] ?? []
-                        ForEach(projects) { project in
+                if machines.count == 1, let machine = machines.first {
+                    NavigationLink(value: ProjectDestination(machine)) { noProject }
+                } else {
+                    NavigationLink {
+                        List(machines) { machine in
                             NavigationLink {
-                                NewThreadComposer(
-                                    store: store, environmentId: env.id, environmentLabel: env.label,
-                                    project: project, onStarted: onStarted
-                                )
+                                composer(ProjectDestination(machine))
                             } label: {
-                                HStack(spacing: 7) {
-                                    ProjectBadgeView(title: project.title, icon: project.projectIcon, size: 22)
-                                    Text(project.title)
-                                        .font(.footnote.weight(.medium))
-                                        .lineLimit(2)
-                                }
+                                Label(machine.label, systemImage: "desktopcomputer")
                             }
+                            .accessibilityLabel("No Project on \(machine.label)")
                         }
-                        if projects.isEmpty {
-                            emptyProjects(for: env)
+                        .navigationTitle("No Project")
+                    } label: { noProject }
+                }
+
+                if let recent {
+                    projectRow(recent, recent: true)
+                }
+                ForEach(machines) { env in
+                    let projects = store.projectsByEnv[env.id] ?? []
+                    let others = projects.filter { env.id != recent?.environmentId || $0.id != recent?.project?.id }
+                    if !others.isEmpty || projects.isEmpty {
+                        Section(env.label) {
+                            ForEach(others) { project in
+                                projectRow(ProjectDestination(env, project: project))
+                            }
+                            if projects.isEmpty { emptyProjects(for: env) }
                         }
                     }
                 }
             }
             .navigationTitle("New Thread")
+            .navigationDestination(for: ProjectDestination.self, destination: composer)
             .refreshable { await store.refreshAllHTTP() }
+        }
+    }
+
+    private func composer(_ destination: ProjectDestination) -> some View {
+        NewThreadComposer(
+            store: store, environmentId: destination.environmentId,
+            environmentLabel: destination.environmentLabel, project: destination.project, onStarted: onStarted
+        )
+    }
+
+    private var noProject: some View {
+        Label("No Project", systemImage: "bubble.left")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(T3Theme.foreground, T3Theme.primary)
+    }
+
+    @ViewBuilder
+    private func projectRow(_ destination: ProjectDestination, recent: Bool = false) -> some View {
+        if let project = destination.project {
+            NavigationLink(value: destination) {
+                HStack(spacing: 7) {
+                    ProjectBadgeView(title: project.title, icon: project.projectIcon, size: 22)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(project.title).font(.footnote.weight(.medium)).lineLimit(2)
+                        if recent {
+                            Text("Recent · \(destination.environmentLabel)")
+                                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -59,7 +102,7 @@ private struct NewThreadComposer: View {
     @Bindable var store: EnvironmentStore
     let environmentId: String
     let environmentLabel: String
-    let project: ProjectShell
+    let project: ProjectShell?
     let onStarted: (String) -> Void
 
     @State private var text = ""
@@ -75,8 +118,10 @@ private struct NewThreadComposer: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 5) {
-                    ProjectBadgeView(title: project.title, icon: project.projectIcon, size: 18)
-                    let title = Text(project.title).font(.footnote.weight(.semibold))
+                    if let project {
+                        ProjectBadgeView(title: project.title, icon: project.projectIcon, size: 18)
+                    }
+                    let title = Text(project?.title ?? "No Project").font(.footnote.weight(.semibold))
                     let machine = Text(environmentLabel).font(.caption2).foregroundStyle(.secondary)
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 3) {
@@ -144,21 +189,26 @@ private struct NewThreadComposer: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Button {
-                    showWorkspace = true
-                } label: {
-                    HStack {
-                        Image(systemName: workspace == .current ? "arrow.triangle.branch" : "folder.badge.plus")
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(workspace.rawValue).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
-                            Text("Full Access").font(.caption2).foregroundStyle(.secondary)
+                if project == nil {
+                    Text("New folder · Full Access").font(.caption2).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                } else {
+                    Button {
+                        showWorkspace = true
+                    } label: {
+                        HStack {
+                            Image(systemName: workspace == .current ? "arrow.triangle.branch" : "folder.badge.plus")
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(workspace.rawValue).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+                                Text("Full Access").font(.caption2).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.up.chevron.down").font(.caption2)
                         }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.up.chevron.down").font(.caption2)
                     }
+                    .accessibilityLabel("Workspace, " + workspace.rawValue)
+                    .accessibilityValue("Full Access")
                 }
-                .accessibilityLabel("Workspace, " + workspace.rawValue)
-                .accessibilityValue("Full Access")
             }
             .disabled(isSending)
         }
@@ -166,6 +216,7 @@ private struct NewThreadComposer: View {
         .navigationBarBackButtonHidden(isSending)
         .interactiveDismissDisabled(isSending)
         .onAppear {
+            if let project { store.recordVisit(projectId: project.id, environmentId: environmentId) }
             if model == nil {
                 model = store.suggestedModel(for: project, environmentId: environmentId)
             }
@@ -206,8 +257,14 @@ private struct NewThreadComposer: View {
         Task {
             defer { isSending = false }
             do {
+                let idForLaunch: String
+                if let project {
+                    idForLaunch = project.id
+                } else {
+                    idForLaunch = try await store.ensureScratchProject(environmentId: environmentId)
+                }
                 let launch = try ThreadLaunch(
-                    environmentId: environmentId, projectId: project.id,
+                    environmentId: environmentId, projectId: idForLaunch,
                     text: text, model: model, workspace: workspace, retrying: lastAttempt
                 )
                 lastAttempt = launch

@@ -43,6 +43,7 @@ struct PendingDeckView: View {
         .onAppear {
             selectedId = initialThreadId ?? pendingThreads.first?.id ?? ""
         }
+        .onChange(of: selectedId) { _, id in store.recordVisit(threadId: id) }
         .onChange(of: pendingThreads.map(\.id)) { _, ids in
             if ids.isEmpty {
                 dismiss()

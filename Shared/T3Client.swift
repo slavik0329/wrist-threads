@@ -258,8 +258,19 @@ actor T3Client {
     }
 
     static func extractDetail(from projection: ThreadProjection) -> LoadedThreadDetail {
-        let visibleMessages = (projection.messages ?? []).filter { msg in
-            (msg.role == "user" || msg.role == "assistant") &&
+        let allMessages = projection.messages ?? []
+        let queued = (projection.runs ?? []).filter { $0.status == "queued" }.sorted {
+            ($0.queuePosition ?? $0.ordinal ?? 0) < ($1.queuePosition ?? $1.ordinal ?? 0)
+        }
+        let queuedIDs = Set(queued.compactMap(\.userMessageId))
+        let replies = queued.compactMap { run -> QueuedReply? in
+            guard let message = allMessages.first(where: { $0.id == run.userMessageId }),
+                  message.role == "user", message.createdBy == nil || message.createdBy == "user",
+                  !message.text.isEmpty else { return nil }
+            return QueuedReply(id: run.id, text: message.text)
+        }
+        let visibleMessages = allMessages.filter { msg in
+            !queuedIDs.contains(msg.id) && (msg.role == "user" || msg.role == "assistant") &&
             !msg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         let messages = visibleMessages.suffix(6)
@@ -300,6 +311,7 @@ actor T3Client {
 
         return LoadedThreadDetail(
             latestMessages: Array(messages),
+            queuedReplies: replies,
             pendingRequest: resolved,
             hasUnresolvedRequest: resolved == nil && !pending.isEmpty,
             activeWork: activeWork

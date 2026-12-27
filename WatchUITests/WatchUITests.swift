@@ -108,12 +108,12 @@ extension WatchUITests {
 
 extension WatchUITests {
     @MainActor
-    private func demo(_ screen: String) -> XCUIApplication {
+    private func demo(_ screen: String, failReply: Bool = false) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["WRISTTHREADS_DEMO"] = "1"
         app.launchEnvironment["WRISTTHREADS_SCREEN"] = screen
-        app.launchEnvironment["WRISTTHREADS_REPLY_FAILURE"] = "1"
+        if failReply { app.launchEnvironment["WRISTTHREADS_REPLY_FAILURE"] = "1" }
         app.launch()
         return app
     }
@@ -146,6 +146,7 @@ extension WatchUITests {
         tap("Dry run first")
         tap("Next question")
         XCTAssertTrue(app.staticTexts["Which checks?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textFields["Other answer"].exists, app.debugDescription)
         tap("Schema")
         tap("Data")
         tap("Previous question")
@@ -158,19 +159,82 @@ extension WatchUITests {
     }
 
     @MainActor
-    func testFailedReplyRetainsDraft() {
-        let app = demo("composer")
+    private func compose(_ message: String, in app: XCUIApplication) {
         let field = app.textFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 6))
-        app.typeText("Try again")
+        app.typeText(message)
         app.buttons["Done"].tap()
-        if !app.staticTexts["Phone unavailable"].waitForExistence(timeout: 2) {
+        if !app.buttons["Steer now"].waitForExistence(timeout: 2) {
             app.buttons["Send"].tap()
         }
+        XCTAssertTrue(app.buttons["Steer now"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["Queue next"].exists)
+    }
+
+    @MainActor
+    func testFailedReplyRetainsDraft() {
+        let app = demo("composer", failReply: true)
+        compose("Try again", in: app)
+        app.buttons["Steer now"].tap()
         XCTAssertTrue(app.staticTexts["Phone unavailable"].waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(field.value as? String, "Try again")
+        XCTAssertEqual(app.textFields.firstMatch.value as? String, "Try again")
         XCTAssertTrue(app.buttons["Send"].isEnabled)
+    }
+
+    @MainActor
+    func testQueueAndRemove() {
+        let app = demo("composer")
+        compose("Run tests", in: app)
+        app.buttons["Queue next"].tap()
+        let cancel = app.buttons["Cancel queued reply, Run tests"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), app.debugDescription)
+        cancel.tap()
+        XCTAssertTrue(app.buttons["Remove"].waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["Remove"].tap()
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5), app.debugDescription)
+    }
+
+    @MainActor
+    func testFinalResponseArrivesWithoutManualRefresh() {
+        let app = demo("finishing")
+        let result = app.staticTexts["Final checks passed."]
+        XCTAssertTrue(result.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(result.wait(for: \.isHittable, toEqual: true, timeout: 3), app.debugDescription)
+        XCTAssertFalse(app.buttons["Stop"].exists)
+    }
+
+    @MainActor
+    func testOfflineDoesNotClaimCaughtUpBeforeSync() {
+        let app = demo("offline")
+        XCTAssertTrue(app.staticTexts["Machine unavailable"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["No sync yet"].exists)
+        XCTAssertFalse(app.staticTexts["All caught up"].exists)
+        app.buttons["Retry"].tap()
+        XCTAssertTrue(app.staticTexts["All caught up"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Machine unavailable"].exists)
+    }
+
+    @MainActor
+    func testNoProjectThenLastViewed() {
+        let app = demo("new")
+        let scratch = app.buttons["No Project"]
+        XCTAssertTrue(scratch.waitForExistence(timeout: 10), app.debugDescription)
+        let recent = app.buttons.matching(NSPredicate(format: "label CONTAINS 'api-server'")).firstMatch
+        XCTAssertTrue(recent.waitForExistence(timeout: 4), app.debugDescription)
+        XCTAssertLessThan(scratch.frame.minY, recent.frame.minY)
+        XCTAssertTrue(recent.label.contains("Recent"))
+        scratch.tap()
+        XCTAssertTrue(app.buttons["No Project on MacBook"].waitForExistence(timeout: 5), app.debugDescription)
+        app.buttons["No Project on MacBook"].tap()
+        XCTAssertTrue(app.staticTexts["New folder · Full Access"].waitForExistence(timeout: 5), app.debugDescription)
+        app.textFields.firstMatch.tap()
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 6))
+        app.typeText("New idea")
+        app.buttons["Done"].tap()
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.buttons["Thread actions"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["New idea"].exists)
     }
 }

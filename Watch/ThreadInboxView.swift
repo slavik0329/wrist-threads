@@ -18,7 +18,9 @@ struct ThreadInboxView: View {
                 if store.environments.isEmpty {
                     emptyPairedState
                 } else {
-                    inboxList
+                    TimelineView(.periodic(from: .now, by: 6)) { _ in
+                        inboxList(sync: store.inboxSync(at: Date()))
+                    }
                 }
             }
             .navigationTitle("Threads")
@@ -40,7 +42,7 @@ struct ThreadInboxView: View {
                     if let first = store.readyThreads.first {
                         path = NavigationPath([first.id])
                     }
-                case "running", "models", "composer":
+                case "running", "models", "composer", "finishing":
                     if let first = store.runningThreads.first {
                         path = NavigationPath([first.id])
                     }
@@ -164,7 +166,7 @@ struct ThreadInboxView: View {
         }
     }
 
-    private var inboxList: some View {
+    private func inboxList(sync: InboxSync) -> some View {
         let needsYou = store.needsYouThreads
         let running = store.runningThreads
         let ready = store.readyThreads
@@ -177,6 +179,29 @@ struct ThreadInboxView: View {
                 machineFilterBar
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 2, trailing: 0))
+            }
+
+            ForEach(sync.issues) { issue in
+                VStack(alignment: .leading, spacing: 4) {
+                    Label(issue.machine, systemImage: issue.connecting ? "arrow.clockwise" : "wifi.exclamationmark")
+                        .font(.footnote.bold())
+                    Text(issue.reason).fixedSize(horizontal: false, vertical: true)
+                    if let date = issue.lastSync {
+                        Text("Last sync \(date, style: .relative) ago").foregroundStyle(.secondary)
+                    } else {
+                        Text("No sync yet").foregroundStyle(.secondary)
+                    }
+                    if !issue.connecting {
+                        Button("Retry") {
+                            if let env = store.environments.first(where: { $0.id == issue.id }) {
+                                Task { await store.refreshEnvironment(env) }
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(issue.connecting ? T3Theme.secondary : T3Theme.approval)
             }
 
             Button {
@@ -295,7 +320,7 @@ struct ThreadInboxView: View {
                 }
             }
 
-            if needsYou.isEmpty && running.isEmpty && ready.isEmpty {
+            if sync.isCurrent && needsYou.isEmpty && running.isEmpty && ready.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(T3Theme.done)
@@ -344,6 +369,11 @@ struct ThreadInboxView: View {
                         }
                     }
                 }
+            }
+            if sync.isCurrent, let date = sync.lastSync {
+                Text("Last sync \(date, style: .time)")
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .listRowBackground(Color.clear)
             }
         }
         .refreshable {

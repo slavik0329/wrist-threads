@@ -103,6 +103,10 @@ struct PendingRequestView: View {
             Text("Question \(page + 1) of \(questions.count)")
                 .font(.caption2.bold()).foregroundStyle(T3Theme.input)
         }
+        if let header = item.header, !header.isEmpty, header != item.question {
+            Text(header).font(.caption2.bold()).foregroundStyle(T3Theme.input)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         Text(item.question).font(.footnote.weight(.semibold))
             .fixedSize(horizontal: false, vertical: true)
         if multi {
@@ -122,21 +126,31 @@ struct PendingRequestView: View {
                         Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                             .foregroundStyle(selected ? T3Theme.input : T3Theme.secondary)
                     }
-                    Text(option.label).font(.caption.weight(.semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .multilineTextAlignment(.leading)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(option.label).font(.caption.weight(.semibold))
+                        if let note = option.description, !note.isEmpty, note != option.label {
+                            Text(note).font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .accessibilityLabel(option.label)
+            .accessibilityHint(option.description ?? "")
             .accessibilityAddTraits(selected ? .isSelected : [])
         }
-        let canType = item.allowCustomAnswer == true || item.options.isEmpty
+        let canType = item.acceptsText
         if canType {
-            TextField("Answer", text: Binding(
+            TextField(item.options.isEmpty ? "Answer" : "Other answer", text: Binding(
                 get: { draft.text(for: item) },
                 set: { draft.setText($0, for: item) }
             ))
             .id(item.id)
+        } else if item.options.isEmpty {
+            Text("No choices available.").font(.caption)
+            Button("Refresh") { Task { await refresh() } }
         }
         if !immediate || canType {
             if page > 0 {

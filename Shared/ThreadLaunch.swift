@@ -1,5 +1,23 @@
 import Foundation
 
+struct ProjectVisit: Codable {
+    let projectId: String
+    let date: Date
+}
+
+struct ProjectDestination: Hashable {
+    let environmentId: String
+    let environmentLabel: String
+    /// nil means a new T3-managed folder, resolved only when sending.
+    let project: ProjectShell?
+
+    init(_ environment: PairedEnvironment, project: ProjectShell? = nil) {
+        environmentId = environment.id
+        environmentLabel = environment.label
+        self.project = project
+    }
+}
+
 /// One launch includes the first message. Keep its IDs across retries in case
 /// T3 accepted the request but the phone lost the acknowledgement.
 struct ThreadLaunch: Sendable {

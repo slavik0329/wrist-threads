@@ -78,6 +78,7 @@ enum DemoData {
                     text: "Updated the reverse proxy route. Ready to reload the service.",
                     updatedAt: T3DateParser.formatISO(now.addingTimeInterval(-50))
                 ),
+                lastVisitedAt: T3DateParser.formatISO(now.addingTimeInterval(-120)),
                 lastError: nil,
                 updatedAt: T3DateParser.formatISO(now.addingTimeInterval(-45)),
                 createdAt: T3DateParser.formatISO(now.addingTimeInterval(-900)),
@@ -266,7 +267,7 @@ enum DemoData {
                                 UserInputOptionRecord(label: "Schema", description: nil, value: "schema"),
                                 UserInputOptionRecord(label: "Data", description: nil, value: "data")
                             ],
-                            multiSelect: true, allowCustomAnswer: true
+                            multiSelect: true, allowCustomAnswer: nil
                         ),
                     ])
                 )

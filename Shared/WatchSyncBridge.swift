@@ -179,6 +179,14 @@ final class WatchSyncBridge: NSObject, WCSessionDelegate {
         _ = try await relayWrite(["rpcCommand": ["environmentId": environmentId, "commandJson": commandJson]])
     }
 
+    func relayEnsureScratch(environmentId: String) async throws -> String {
+        let reply = try await relayWrite(["rpcEnsureScratch": environmentId])
+        guard let id = reply["projectId"] as? String, !id.isEmpty else {
+            throw RPCError.serverFailure("Update WristThreads on iPhone to use No Project.")
+        }
+        return id
+    }
+
     func relayLaunchToPhone(_ launch: ThreadLaunch) async throws -> ThreadLaunchReceipt {
         let json = try T3Commands.encodeToJSONString(launch.payload)
         let reply = try await relayWrite([
@@ -357,6 +365,17 @@ final class WatchSyncBridge: NSObject, WCSessionDelegate {
         didReceiveMessage message: [String: Any],
         replyHandler: @escaping ([String: Any]) -> Void
     ) {
+        if let envId = message["rpcEnsureScratch"] as? String {
+            Task {
+                do {
+                    let id = try await T3CommandRelay.shared.ensureScratch(environmentId: envId)
+                    replyHandler(["ok": true, "projectId": id])
+                } catch {
+                    replyHandler(["ok": false, "error": error.localizedDescription])
+                }
+            }
+            return
+        }
         if let rpc = message["rpcLaunchThread"] as? [String: Any],
            let envId = rpc["environmentId"] as? String,
            let commandJson = rpc["commandJson"] as? String {

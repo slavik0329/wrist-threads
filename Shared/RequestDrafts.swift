@@ -27,6 +27,7 @@ struct QuestionDraft {
     }
 
     mutating func setText(_ text: String, for question: UserInputQuestionRecord) {
+        guard question.acceptsText else { return }
         custom[question.id] = text
         if question.multiSelect != true, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             choices[question.id] = nil
@@ -35,7 +36,7 @@ struct QuestionDraft {
 
     func answer(for question: UserInputQuestionRecord) -> Any? {
         var values = choices[question.id] ?? []
-        let text = text(for: question).trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = question.acceptsText ? text(for: question).trimmingCharacters(in: .whitespacesAndNewlines) : ""
         if !text.isEmpty, !values.contains(text) { values.append(text) }
         guard !values.isEmpty else { return nil }
         if question.multiSelect == true {

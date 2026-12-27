@@ -180,7 +180,7 @@ final class WristThreadsTests: XCTestCase {
         let reply = T3Commands.sendMessage(
             threadId: "t-1",
             text: "Hi",
-            activeRunId: nil,
+            delivery: .start,
             modelSelection: ModelSelectionRecord(instanceId: "claude-code", provider: "claude", model: "claude-opus-4-6")
         )
         let encoded = try T3Commands.encodeToJSONString(reply)

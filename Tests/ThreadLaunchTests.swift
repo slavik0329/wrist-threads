@@ -158,10 +158,82 @@ extension ThreadLaunchTests {
         XCTAssertEqual(try launch(changed, .worktree, updated).commandId, updated.commandId)
         XCTAssertEqual(updated.payload["runtimeMode"] as? String, "full-access")
         XCTAssertEqual(updated.payload["workspaceStrategy"] as? [String: String], ["type":"worktree", "baseRef":"HEAD"])
-        let reply = T3Commands.sendMessage(threadId: "t", text: "Go", activeRunId: nil, modelSelection: changed)
+        let reply = T3Commands.sendMessage(threadId: "t", text: "Go", delivery: .start, modelSelection: changed)
         for payload in [updated.payload, reply] {
             let json = try JSONSerialization.data(withJSONObject: XCTUnwrap(payload["modelSelection"]))
             XCTAssertEqual(try JSONDecoder().decode(ModelSelectionRecord.self, from: json), changed)
         }
+    }
+}
+
+extension ThreadLaunchTests {
+    @MainActor
+    func testRecentUsesVisitsAcrossVisibleMachinesAndExcludesNoProject() async throws {
+        let store = EnvironmentStore(isDemo: true)
+        let snap = try JSONDecoder().decode(ShellSnapshotResponse.self, from: Data("""
+        {"snapshotSequence":100,
+         "projects":[{"id":"s","title":"No project","workspaceRoot":"/home/user/.t3/scratch"},
+                     {"id":"p","title":"App"},{"id":"r","title":"Repository"},
+                     {"id":"a","title":"Archived","archivedAt":"2026-12-26"}],
+         "threads":[
+          {"id":"t1","title":"Active","projectId":"p","status":"running","createdAt":"then","updatedAt":"2026-12-25T12:00:00Z","lastVisitedAt":"2026-12-20T12:00:00Z"},
+          {"id":"t2","title":"Visited","projectId":"r","status":"completed","createdAt":"then","updatedAt":"2026-12-21T12:00:00Z","lastVisitedAt":"2026-12-21T12:00:00Z"},
+          {"id":"t3","title":"Old","projectId":"a","status":"completed","createdAt":"then","updatedAt":"then","lastVisitedAt":"2026-12-25T12:00:00Z"},
+          {"id":"t4","title":"Scratch","projectId":"s","status":"completed","createdAt":"then","updatedAt":"then","lastVisitedAt":"2026-12-26T12:00:00Z"}]}
+        """.utf8))
+        store.applySnapshot(snap, environmentId: "env-mac")
+        XCTAssertEqual(store.projectsByEnv["env-mac"]?.map(\.id), ["p", "r"])
+        XCTAssertEqual(store.lastViewedProject?.project?.id, "r")
+        let later = try XCTUnwrap(T3DateParser.parse("2026-12-27T12:00:00Z"))
+        store.recordVisit(projectId: "p", environmentId: "env-mac", at: later)
+        store.recordVisit(projectId: "s", environmentId: "env-mac", at: later.addingTimeInterval(1))
+        XCTAssertEqual(store.lastViewedProject?.project?.id, "p")
+        store.recordVisit(projectId: "p-db", environmentId: "env-linux", at: later.addingTimeInterval(2))
+        XCTAssertEqual(store.lastViewedProject?.environmentId, "env-linux")
+        store.selectedEnvironmentId = "env-mac"
+        XCTAssertEqual(store.lastViewedProject?.project?.id, "p")
+    }
+
+    @MainActor
+    func testNoProjectCanLaunchWithoutAnExistingProject() async throws {
+        let store = EnvironmentStore(isDemo: true)
+        store.selectedEnvironmentId = "env-mac"
+        store.applySnapshot(.init(schemaVersion: nil, snapshotSequence: 100, projects: [], threads: [],
+                                  archivedThreads: nil), environmentId: "env-mac")
+        let id = try await store.ensureScratchProject(environmentId: "env-mac")
+        let launch = try ThreadLaunch(environmentId: "env-mac", projectId: id, text: "Hello", model: model)
+        XCTAssertEqual(launch.payload["workspaceStrategy"] as? [String: String], ["type": "root"])
+        let threadId = try await store.startThread(launch)
+        XCTAssertEqual(store.thread(for: threadId)?.projectTitle, "No Project")
+        store.recordVisit(threadId: threadId)
+        XCTAssertNil(store.lastViewedProject)
+        XCTAssertEqual(store.projectsByEnv["env-mac"]?.count, 0)
+    }
+
+    @MainActor
+    func testOnlyFreshSelectedMachinesCanReportAllCaughtUp() async throws {
+        let store = EnvironmentStore(isDemo: true)
+        let date = try XCTUnwrap(store.complicationStatus?.updatedAt)
+        XCTAssertTrue(store.inboxSync(at: date).isCurrent)
+        store.healthByEnv["env-linux"] = .error("Offline")
+        XCTAssertFalse(store.inboxSync(at: date).isCurrent)
+        XCTAssertEqual(store.inboxSync(at: date).issues.first?.lastSync, date)
+        store.selectedEnvironmentId = "env-mac"
+        XCTAssertTrue(store.inboxSync(at: date).isCurrent)
+        XCTAssertFalse(store.inboxSync(at: date.addingTimeInterval(30)).isCurrent)
+        store.selectedEnvironmentId = "env-linux"
+        store.healthByEnv["env-linux"] = .connecting
+        XCTAssertFalse(store.inboxSync(at: date).isCurrent)
+        store.applySnapshot(.init(schemaVersion: nil, snapshotSequence: 101, projects: [], threads: [],
+                                  archivedThreads: nil), environmentId: "env-linux")
+        XCTAssertTrue(store.allThreads.isEmpty)
+        XCTAssertTrue(store.inboxSync(at: Date()).isCurrent)
+        store.healthByEnv["env-linux"] = .error("Offline")
+        XCTAssertFalse(store.inboxSync(at: Date()).isCurrent)
+        store.selectedEnvironmentId = nil
+        store.environments.append(PairedEnvironment(id: "new", label: "New", httpBaseURL: "", wsBaseURL: "",
+                                                    accessToken: "", expiresAt: date, privateKeyRawBase64: "", pairedAt: date))
+        XCTAssertNil(store.inboxSync(at: Date()).issues.first(where: { $0.id == "new" })?.lastSync)
+        XCTAssertFalse(store.inboxSync(at: Date()).isCurrent)
     }
 }

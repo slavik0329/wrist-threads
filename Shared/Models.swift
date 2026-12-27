@@ -326,6 +326,7 @@ struct ThreadShell: Codable, Identifiable, Hashable, Sendable {
     let latestRunStartedAt: String?
     let pendingRuntimeRequest: PendingRuntimeRequestSummary?
     let latestVisibleMessage: LatestMessageSummary?
+    let lastVisitedAt: String?
     let lastError: String?
     let updatedAt: String
     let createdAt: String
@@ -352,6 +353,7 @@ struct ThreadShell: Codable, Identifiable, Hashable, Sendable {
         latestRunStartedAt: String? = nil,
         pendingRuntimeRequest: PendingRuntimeRequestSummary?,
         latestVisibleMessage: LatestMessageSummary?,
+        lastVisitedAt: String? = nil,
         lastError: String?,
         updatedAt: String,
         createdAt: String,
@@ -377,6 +379,7 @@ struct ThreadShell: Codable, Identifiable, Hashable, Sendable {
         self.latestRunStartedAt = latestRunStartedAt
         self.pendingRuntimeRequest = pendingRuntimeRequest
         self.latestVisibleMessage = latestVisibleMessage
+        self.lastVisitedAt = lastVisitedAt
         self.lastError = lastError
         self.updatedAt = updatedAt
         self.createdAt = createdAt
@@ -433,6 +436,25 @@ struct ThreadShell: Codable, Identifiable, Hashable, Sendable {
 
     var needsAttention: Bool {
         pendingRuntimeRequest != nil || status == "waiting"
+    }
+
+    /// The transition out of live polling must itself fetch the final messages.
+    /// Also catch a reply published just after completion, or while the Watch slept.
+    var detailRefreshKey: DetailRefreshKey {
+        DetailRefreshKey(threadId: id, runId: activeRunId, running: isRunning, status: status,
+                         requestId: pendingRuntimeRequest?.id,
+                         messageId: isRunning ? nil : latestVisibleMessage?.id,
+                         messageDate: isRunning ? nil : latestVisibleMessage?.updatedAt)
+    }
+
+    struct DetailRefreshKey: Equatable {
+        let threadId: String
+        let runId: String?
+        let running: Bool
+        let status: String
+        let requestId: String?
+        let messageId: String?
+        let messageDate: String?
     }
 
     var isVisibleInInbox: Bool {
@@ -609,10 +631,24 @@ struct ProjectedTurnItemRecord: Decodable, Sendable {
 }
 
 struct ThreadProjection: Decodable, Sendable {
+    let runs: [ProjectedRun]?
     let runtimeRequests: [RuntimeRequestRecord]?
     let messages: [ConversationMessageRecord]?
     let turnItems: [TurnItemRecord]?
     let visibleTurnItems: [ProjectedTurnItemRecord]?
+}
+
+struct ProjectedRun: Decodable, Sendable {
+    let id: String
+    let status: String
+    let userMessageId: String?
+    let queuePosition: Int?
+    let ordinal: Int?
+}
+
+struct QueuedReply: Identifiable, Equatable, Sendable {
+    let id: String
+    let text: String
 }
 
 struct RuntimeRequestRecord: Decodable, Identifiable, Sendable {
@@ -624,6 +660,7 @@ struct RuntimeRequestRecord: Decodable, Identifiable, Sendable {
 
 struct ConversationMessageRecord: Decodable, Identifiable, Hashable, Sendable {
     let id: String
+    var createdBy: String? = nil
     let role: String
     let text: String
     let createdAt: String?
@@ -650,6 +687,8 @@ struct UserInputQuestionRecord: Codable, Identifiable, Hashable, Sendable {
     let multiSelect: Bool?
     let allowCustomAnswer: Bool?
     var minSelections: Int? = nil
+
+    var acceptsText: Bool { allowCustomAnswer != false }
 }
 
 struct TurnItemRecord: Decodable, Identifiable, Sendable {
@@ -793,17 +832,20 @@ struct ResolvedPendingRequest: Equatable, Sendable {
 
 struct LoadedThreadDetail: Sendable {
     let latestMessages: [ConversationMessageRecord]
+    let queuedReplies: [QueuedReply]
     let pendingRequest: ResolvedPendingRequest?
     let hasUnresolvedRequest: Bool
     let activeWork: ActiveWorkSummary?
 
     init(
         latestMessages: [ConversationMessageRecord],
+        queuedReplies: [QueuedReply] = [],
         pendingRequest: ResolvedPendingRequest?,
         hasUnresolvedRequest: Bool = false,
         activeWork: ActiveWorkSummary? = nil
     ) {
         self.latestMessages = latestMessages
+        self.queuedReplies = queuedReplies
         self.pendingRequest = pendingRequest
         self.hasUnresolvedRequest = hasUnresolvedRequest
         self.activeWork = activeWork
