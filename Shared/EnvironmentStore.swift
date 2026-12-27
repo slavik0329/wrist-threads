@@ -42,6 +42,23 @@ final class EnvironmentStore {
     let client = T3Client()
     @ObservationIgnored private let syncBridge = WatchSyncBridge.shared
     @ObservationIgnored private var snapshots: [String: CachedEnvironmentSnapshot] = [:]
+    // Only change the displayed thread. Never write an unconfirmed Settle to the cache.
+    private final class PendingSettle {
+        let originalUpdatedAt: String
+        let settledAt = T3DateParser.formatISO(Date())
+        var acknowledgedAtSequence: Int?
+
+        init(_ shell: ThreadShell) {
+            originalUpdatedAt = shell.updatedAt
+        }
+
+        func applies(to shell: ThreadShell, sequence: Int, now: Date) -> Bool {
+            // Full snapshots can expand a cached preview without changing the thread.
+            if let acknowledgedAtSequence, sequence > acknowledgedAtSequence { return false }
+            return shell.updatedAt == originalUpdatedAt && shell.inboxBucket(at: now) == .ready
+        }
+    }
+    @ObservationIgnored private var pendingSettles: [String: PendingSettle] = [:]
     // The on-disk inbox is truncated. Only full responses can establish complication totals.
     private var refreshedAtByEnv: [String: Date] = [:]
     @ObservationIgnored private var sessions: [String: T3WebSocketSession] = [:]
@@ -481,16 +498,38 @@ final class EnvironmentStore {
     }
 
     func settle(_ thread: WatchThread) async throws {
-        if isDemo {
-            mutateDemoThread(thread) { old in
-                old.with(settledOverride: "settled", settledAt: T3DateParser.formatISO(Date()), snoozedUntil: nil)
+        try await settle(thread) {
+            if isDemo {
+                mutateDemoThread(thread) { $0.settled(at: T3DateParser.formatISO(Date())) }
+                return
             }
-            return
+            try await dispatchCommand(
+                environmentId: thread.environmentId,
+                command: T3Commands.settle(threadId: thread.threadId)
+            )
         }
-        try await dispatchCommand(
-            environmentId: thread.environmentId,
-            command: T3Commands.settle(threadId: thread.threadId)
-        )
+    }
+
+    func settle(_ thread: WatchThread, send: () async throws -> Void) async throws {
+        guard pendingSettles[thread.id] == nil else { return }
+        guard let current = threadsById[thread.id], current.bucket == .ready else {
+            return try await send()
+        }
+        let pending = PendingSettle(current.shell)
+        pendingSettles[thread.id] = pending
+        rebuildDerivedState()
+        do {
+            try await send()
+            // A successful relay can be followed by a failed or stale refresh.
+            // Keep the projection until the server advances beyond that snapshot.
+            pending.acknowledgedAtSequence = snapshots[thread.environmentId]?.snapshotSequence
+        } catch {
+            if pendingSettles[thread.id] === pending {
+                pendingSettles.removeValue(forKey: thread.id)
+                rebuildDerivedState()
+            }
+            throw error
+        }
     }
 
     func unsettle(_ thread: WatchThread) async throws {
@@ -808,6 +847,7 @@ final class EnvironmentStore {
         var nextSnoozed: [WatchThread] = []
         var nextSettled: [WatchThread] = []
         var nextById: [String: WatchThread] = [:]
+        var nextPendingSettles: [String: PendingSettle] = [:]
         var nextCounts: [String: EnvironmentThreadCounts] = [:]
         var nextProjects: [String: [ProjectShell]] = [:]
 
@@ -835,12 +875,21 @@ final class EnvironmentStore {
 
             for thread in snap.threads where thread.isVisibleInInbox {
                 let project = projectMap[thread.projectId]
+                var shell = thread
+                if !pendingSettles.isEmpty {
+                    let id = WatchThread.id(environmentId: env.id, threadId: thread.id)
+                    if let pending = pendingSettles[id],
+                       pending.applies(to: thread, sequence: snap.snapshotSequence, now: now) {
+                        shell = thread.settled(at: pending.settledAt)
+                        nextPendingSettles[id] = pending
+                    }
+                }
                 let watchThread = WatchThread(
                     environmentId: env.id,
                     environmentLabel: env.label,
                     projectTitle: project?.title ?? env.label,
                     projectIcon: project?.projectIcon,
-                    shell: thread,
+                    shell: shell,
                     now: now
                 )
 
@@ -870,6 +919,7 @@ final class EnvironmentStore {
             )
         }
 
+        pendingSettles = nextPendingSettles
         nextNeedsYou.sort { $0.updatedDate > $1.updatedDate }
         nextRunning.sort { $0.updatedDate > $1.updatedDate }
         nextReady.sort { $0.updatedDate > $1.updatedDate }
@@ -989,7 +1039,14 @@ private extension ThreadShell {
         )
     }
 
-    func with(settledOverride: String?, settledAt: String?, snoozedUntil: String?) -> ThreadShell {
+    func settled(at time: String) -> ThreadShell {
+        with(settledOverride: "settled", settledAt: time, snoozedUntil: nil, updatedAt: time)
+    }
+
+    func with(
+        settledOverride: String?, settledAt: String?, snoozedUntil: String?,
+        updatedAt: String = T3DateParser.formatISO(Date())
+    ) -> ThreadShell {
         ThreadShell(
             id: id,
             projectId: projectId,
@@ -1005,7 +1062,7 @@ private extension ThreadShell {
             pendingRuntimeRequest: pendingRuntimeRequest,
             latestVisibleMessage: latestVisibleMessage,
             lastError: lastError,
-            updatedAt: T3DateParser.formatISO(Date()),
+            updatedAt: updatedAt,
             createdAt: createdAt,
             archivedAt: archivedAt,
             settledOverride: settledOverride,

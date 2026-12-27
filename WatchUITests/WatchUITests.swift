@@ -2,6 +2,27 @@ import XCTest
 
 final class WatchUITests: XCTestCase {
     @MainActor
+    func testSwipeToSettle() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["WRISTTHREADS_DEMO"] = "1"
+        app.launch()
+        XCTAssertTrue(app.buttons["New Thread"].waitForExistence(timeout: 12))
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Add snooze presets")).firstMatch
+        for _ in 0..<3 where !row.exists || !row.isHittable { app.swipeUp() }
+        XCTAssertTrue(row.waitForExistence(timeout: 5), app.debugDescription)
+        row.swipeLeft()
+        let settle = app.buttons["Settle"]
+        XCTAssertTrue(settle.waitForExistence(timeout: 3), app.debugDescription)
+        settle.tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 3), app.debugDescription)
+        let settled = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Settled")).firstMatch
+        XCTAssertTrue(settled.waitForExistence(timeout: 3), app.debugDescription)
+        settled.tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 3), app.debugDescription)
+    }
+
+    @MainActor
     func testNewThread() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -386,6 +386,10 @@ enum ThreadStatusVisual: String, Hashable, Sendable {
 /// Dates, bucket, status icon, and labels are precomputed once when indexing snapshots
 /// so SwiftUI list rendering and sorting do zero date parsing on the main thread.
 struct WatchThread: Identifiable, Hashable, Sendable {
+    static func id(environmentId: String, threadId: String) -> String {
+        "\(environmentId)::\(threadId)"
+    }
+
     let id: String
     let environmentId: String
     let environmentLabel: String
@@ -409,7 +413,7 @@ struct WatchThread: Identifiable, Hashable, Sendable {
         shell: ThreadShell,
         now: Date = Date()
     ) {
-        self.id = "\(environmentId)::\(shell.id)"
+        self.id = Self.id(environmentId: environmentId, threadId: shell.id)
         self.environmentId = environmentId
         self.environmentLabel = environmentLabel
         self.projectTitle = projectTitle
