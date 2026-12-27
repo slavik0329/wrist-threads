@@ -467,11 +467,7 @@ enum T3Commands {
             "dispatchMode": dispatchMode,
         ]
         if let modelSelection {
-            var selectionDict: [String: Any] = ["model": modelSelection.model]
-            if let instanceId = modelSelection.resolvedInstanceId {
-                selectionDict["instanceId"] = instanceId
-            }
-            cmd["modelSelection"] = selectionDict
+            cmd["modelSelection"] = modelSelection.payload
         }
         return cmd
     }
@@ -530,7 +526,8 @@ enum T3Commands {
                         providerName: providerName,
                         driver: driver,
                         slug: slug,
-                        displayName: name
+                        displayName: name,
+                        effort: ThinkingEffort.parse(model["capabilities"] as? [String: Any])
                     )
                 )
             }

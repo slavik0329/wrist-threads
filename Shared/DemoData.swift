@@ -28,8 +28,20 @@ enum DemoData {
         ),
     ]
 
-    static let models: [AvailableModel] = [
-        AvailableModel(instanceId: "claude-code", providerName: "Claude", driver: "claudeAgent", slug: "claude-opus-4-6", displayName: "Opus 4.6"),
+    static let models: [AvailableModel] = {
+        guard ProcessInfo.processInfo.environment["WRISTTHREADS_LARGE_CATALOG"] == "1" else { return sampleModels }
+        return sampleModels + (1...30).map { index in
+            AvailableModel(instanceId: "codex", providerName: "Codex", driver: "codex",
+                           slug: "demo-\(index)", displayName: "Demo \(index)")
+        }
+    }()
+
+    private static let sampleModels: [AvailableModel] = [
+        AvailableModel(instanceId: "claude-code", providerName: "Claude", driver: "claudeAgent", slug: "claude-opus-4-6", displayName: "Opus 4.6",
+                       effort: ThinkingEffort(id: "effort", options: [
+                        .init(id: "low", label: "Low"), .init(id: "medium", label: "Medium", isDefault: true),
+                        .init(id: "high", label: "High")
+                       ])),
         AvailableModel(instanceId: "claude-code", providerName: "Claude", driver: "claudeAgent", slug: "claude-sonnet-4-6", displayName: "Sonnet 4.6"),
         AvailableModel(instanceId: "codex", providerName: "Codex", driver: "codex", slug: "gpt-5.4", displayName: "GPT-5.4"),
         AvailableModel(instanceId: "antigravity", providerName: "Antigravity", driver: "antigravity", slug: "gemini-3-pro", displayName: "Gemini 3 Pro"),

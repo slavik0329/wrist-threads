@@ -128,3 +128,40 @@ final class ThreadLaunchTests: XCTestCase {
         XCTAssertTrue(detail.latestMessages.isEmpty, "Demo fallback must not replace the actual first message.")
     }
 }
+
+extension ThreadLaunchTests {
+    func testEffortAndWorktreeRelay() throws {
+        let config = Data(#"""
+        {"providers":[{"instanceId":"personal","driver":"codex","models":[
+          {"slug":"a","capabilities":{"optionDescriptors":[
+            {"type":"select","id":"serviceTier","options":[{"id":"fast"}]},
+            {"type":"select","id":"reasoningEffort","options":[{"id":"high","label":"High"}]}]}},
+          {"slug":"b","capabilities":null}]}]}
+        """#.utf8)
+        let models = T3Commands.parseAvailableModels(from: config)
+        let catalog = try JSONDecoder().decode([AvailableModel].self, from: JSONEncoder().encode(models))
+        let effort = try XCTUnwrap(catalog.first?.effort)
+        XCTAssertEqual(effort.options.map(\.label), ["High"])
+        XCTAssertNil(catalog.last?.effort)
+        let original = try JSONDecoder().decode(ModelSelectionRecord.self, from: Data(
+            #"{"instanceId":"personal","model":"a","options":[{"id":"fast","value":true},{"id":"reasoningEffort","value":"low"}]}"#.utf8))
+        let changed = original.settingEffort("high", for: effort)
+        XCTAssertEqual(changed.settingEffort(nil, for: effort).options, [ModelOption(id: "fast", value: .flag(true))])
+        func launch(_ selection: ModelSelectionRecord, _ workspace: ThreadLaunch.Workspace, _ retry: ThreadLaunch? = nil) throws -> ThreadLaunch {
+            try ThreadLaunch(environmentId: "e", projectId: "p", text: "Go", model: selection, workspace: workspace, retrying: retry)
+        }
+        let root = try launch(original, .current)
+        let tree = try launch(original, .worktree, root)
+        let updated = try launch(changed, .worktree, tree)
+        XCTAssertNotEqual(root.commandId, tree.commandId)
+        XCTAssertNotEqual(tree.commandId, updated.commandId)
+        XCTAssertEqual(try launch(changed, .worktree, updated).commandId, updated.commandId)
+        XCTAssertEqual(updated.payload["runtimeMode"] as? String, "full-access")
+        XCTAssertEqual(updated.payload["workspaceStrategy"] as? [String: String], ["type":"worktree", "baseRef":"HEAD"])
+        let reply = T3Commands.sendMessage(threadId: "t", text: "Go", activeRunId: nil, modelSelection: changed)
+        for payload in [updated.payload, reply] {
+            let json = try JSONSerialization.data(withJSONObject: XCTUnwrap(payload["modelSelection"]))
+            XCTAssertEqual(try JSONDecoder().decode(ModelSelectionRecord.self, from: json), changed)
+        }
+    }
+}

@@ -139,10 +139,103 @@ struct ThreadLineage: Codable, Hashable, Sendable {
     }
 }
 
+struct ModelOption: Codable, Hashable, Sendable {
+    enum Value: Codable, Hashable, Sendable {
+        case choice(String)
+        case flag(Bool)
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if let value = try? container.decode(Bool.self) {
+                self = .flag(value)
+            } else {
+                self = .choice(try container.decode(String.self))
+            }
+        }
+
+        var raw: Any {
+            switch self {
+            case .choice(let value): return value
+            case .flag(let value): return value
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .choice(let value): try container.encode(value)
+            case .flag(let value): try container.encode(value)
+            }
+        }
+    }
+
+    let id: String
+    let value: Value
+}
+
+struct ThinkingEffort: Codable, Hashable, Sendable {
+    struct Level: Codable, Identifiable, Hashable, Sendable {
+        let id: String
+        let label: String
+        var isDefault: Bool?
+    }
+
+    static let knownIDs = ["reasoningEffort", "effort", "thinkingLevel", "thinkingEffort"]
+    let id: String
+    let options: [Level]
+    var currentValue: String?
+
+    static func parse(_ capabilities: [String: Any]?) -> Self? {
+        guard let descriptors = capabilities?["optionDescriptors"] as? [[String: Any]] else { return nil }
+        for item in descriptors {
+            guard item["type"] as? String == "select", let id = item["id"] as? String,
+                  knownIDs.contains(id) || item["role"] as? String == "reasoning",
+                  let choices = item["options"] as? [[String: Any]] else { continue }
+            var seen = Set<String>()
+            let levels = choices.compactMap { choice -> Level? in
+                guard let key = choice["id"] as? String, !key.isEmpty, seen.insert(key).inserted else { return nil }
+                return Level(id: key, label: choice["label"] as? String ?? key, isDefault: choice["isDefault"] as? Bool)
+            }
+            if !levels.isEmpty {
+                return Self(id: id, options: levels, currentValue: item["currentValue"] as? String)
+            }
+        }
+        return nil
+    }
+}
+
 struct ModelSelectionRecord: Codable, Hashable, Sendable {
     let instanceId: String?
     let provider: String?
     let model: String
+
+    var options: [ModelOption]? = nil
+
+    var payload: [String: Any] {
+        var result: [String: Any] = ["model": model]
+        result["instanceId"] = resolvedInstanceId
+        if let options, !options.isEmpty {
+            result["options"] = options.map { ["id": $0.id, "value": $0.value.raw] }
+        }
+        return result
+    }
+
+    func effortValue(_ descriptor: ThinkingEffort?) -> String? {
+        let option = options?.first { option in
+            if let descriptor { return option.id == descriptor.id }
+            return ThinkingEffort.knownIDs.contains(option.id)
+        }
+        guard case .choice(let value) = option?.value else { return nil }
+        return value
+    }
+
+    func settingEffort(_ level: String?, for descriptor: ThinkingEffort) -> Self {
+        var copy = self
+        var updated = (options ?? []).filter { $0.id != descriptor.id }
+        if let level { updated.append(ModelOption(id: descriptor.id, value: .choice(level))) }
+        copy.options = updated.isEmpty ? nil : updated
+        return copy
+    }
 
     var resolvedInstanceId: String? {
         instanceId ?? provider
@@ -200,6 +293,11 @@ struct AvailableModel: Codable, Identifiable, Hashable, Sendable {
     let driver: String
     let slug: String
     let displayName: String
+    var effort: ThinkingEffort? = nil
+
+    func matches(_ selection: ModelSelectionRecord?) -> Bool {
+        instanceId == selection?.resolvedInstanceId && slug == selection?.model
+    }
 
     var id: String { "\(instanceId)::\(slug)" }
 
