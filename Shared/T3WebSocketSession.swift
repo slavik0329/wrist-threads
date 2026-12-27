@@ -552,6 +552,15 @@ actor T3CommandRelay {
         _ = try await callRPC(environmentId: environmentId, tag: "orchestration.dispatchCommand", payload: command)
     }
 
+    func launchThread(environmentId: String, commandJson: String) async throws -> ThreadLaunchReceipt {
+        let payload = try T3Commands.decodeFromJSONString(commandJson)
+        guard let threadId = payload["threadId"] as? String else {
+            throw RPCError.serverFailure("Missing new thread ID.")
+        }
+        let result = try await callRPC(environmentId: environmentId, tag: "orchestration.launchThread", payload: payload)
+        return try ThreadLaunchReceipt.decode(result, expectedThreadId: threadId)
+    }
+
     func fetchModels(environmentId: String) async throws -> [AvailableModel] {
         guard let data = try await callRPC(environmentId: environmentId, tag: "server.getConfig", payload: [:] as [String: Any]) else {
             return []

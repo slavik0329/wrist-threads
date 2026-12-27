@@ -8,6 +8,8 @@ struct ThreadInboxView: View {
     @State private var contextTarget: WatchThread?
     @State private var actionError: String?
     @State private var path = NavigationPath()
+    @State private var showNewThread = false
+    @State private var launchedThreadId: String?
     @State private var readyLimit = 20
 
     var body: some View {
@@ -26,6 +28,8 @@ struct ThreadInboxView: View {
             .onAppear {
                 guard DemoData.isEnabled else { return }
                 switch ProcessInfo.processInfo.environment["WRISTTHREADS_SCREEN"] {
+                case "new":
+                    showNewThread = true
                 case "deck":
                     deckStartThreadId = store.needsYouThreads.first?.id
                 case "detail":
@@ -40,6 +44,17 @@ struct ThreadInboxView: View {
                     contextTarget = store.runningThreads.first ?? store.readyThreads.first
                 default:
                     break
+                }
+            }
+            .sheet(isPresented: $showNewThread, onDismiss: {
+                if let launchedThreadId {
+                    self.launchedThreadId = nil
+                    path.append(launchedThreadId)
+                }
+            }) {
+                NewThreadSheet(store: store) { threadId in
+                    launchedThreadId = threadId
+                    showNewThread = false
                 }
             }
             .sheet(isPresented: Binding(
@@ -159,6 +174,15 @@ struct ThreadInboxView: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 2, trailing: 0))
             }
+
+            Button {
+                showNewThread = true
+            } label: {
+                Label("New Thread", systemImage: "plus.circle.fill")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(T3Theme.foreground, T3Theme.primary)
+            }
+            .listRowBackground(RoundedRectangle(cornerRadius: 12).fill(T3Theme.primary.opacity(0.22)))
 
             if !needsYou.isEmpty {
                 Section {

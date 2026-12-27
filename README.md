@@ -2,11 +2,21 @@
 
 Native Apple Watch and iPhone companion client for [T3 Code](https://t3.codes), connected directly to your production T3 Connect tunnel URLs.
 
-Triage threads, read Markdown replies, watch live thinking and tool calls, approve commands, switch models, and dictate follow-ups from your wrist.
+Start and triage threads, read Markdown replies, watch live thinking and tool calls, approve commands, switch models, and dictate follow-ups from your wrist.
 
 <p align="center">
   <img src="docs/watch-demo.gif" alt="WristThreads Apple Watch walkthrough" width="300" />
 </p>
+
+## Start a thread from Apple Watch
+
+This fork of [hezi/wrist-threads](https://github.com/hezi/wrist-threads) adds **New Thread** at the top of the paired Watch inbox. Install both the iPhone and Watch apps from this fork. Keep your iPhone in range for sending.
+
+1. Tap **New Thread** and pick a project. The inbox machine filter applies here too. **All** groups projects by machine. Pinned projects appear first, and projects with no threads are available.
+2. Tap **First message** to dictate or type. Review the text and tap the model to change it. The Watch suggests the project's model from the T3 snapshot, then the most recently used model in the project or on that machine. If there's no suggestion, tap **Model**.
+3. Tap the blue **↑ Send** button. T3 starts the thread in the project folder in **Supervised** mode and the Watch opens it. If sending fails, the draft stays open. Retry with the same text and model to reuse the request IDs.
+
+The companion uses T3 Code's `orchestration.launchThread` RPC to send the first message and create its thread together. This flow uses the project's current checkout. It does not create a separate Git worktree.
 
 ## What it does
 
@@ -21,9 +31,13 @@ Triage threads, read Markdown replies, watch live thinking and tool calls, appro
 
 ### Apple Watch
 
-| Inbox | Command Approval | Live Thread & Markdown |
+| Inbox | Pick a project | New thread |
 | :---: | :---: | :---: |
-| <img src="docs/screenshots/watch-inbox.png" alt="Watch Inbox" width="200" /> | <img src="docs/screenshots/watch-deck.png" alt="Pending Approval Card" width="200" /> | <img src="docs/screenshots/watch-thread.png" alt="Thread Markdown and Working Card" width="200" /> |
+| <img src="docs/screenshots/watch-inbox.png" alt="New Thread at the top of the Watch inbox" width="200" /> | <img src="docs/screenshots/watch-projects.png" alt="Project picker grouped by machine" width="200" /> | <img src="docs/screenshots/watch-new-thread.png" alt="Message, model, and blue send arrow on the Watch" width="200" /> |
+
+| Command Approval | Live Thread & Markdown |
+| :---: | :---: |
+| <img src="docs/screenshots/watch-deck.png" alt="Pending Approval Card" width="200" /> | <img src="docs/screenshots/watch-thread.png" alt="Thread Markdown and Working Card" width="200" /> |
 
 | Bottom Composer | Model Picker | Long-Press Actions |
 | :---: | :---: | :---: |
@@ -47,11 +61,11 @@ Used only to pair T3 Connect environments and relay write commands in the backgr
 
 ## Build & Install
 
-### 1. Clone and configure signing
+### 1. Configure signing
+
+From this fork's project folder, create your local signing configuration.
 
 ```bash
-git clone https://github.com/hezi/wrist-threads.git
-cd wrist-threads
 cp Local.xcconfig.example Local.xcconfig
 ```
 
@@ -113,7 +127,7 @@ WristThreads accepts all standard T3 Code pairing formats:
 You can preview the full UI in the Xcode Simulator without connecting to a live server by setting the environment variable `WRISTTHREADS_DEMO=1`:
 
 - `WRISTTHREADS_DEMO=1` opens the Watch inbox or iPhone companion with sample environments and threads.
-- Optional `WRISTTHREADS_SCREEN` values for Watch simulator testing: `deck`, `running`, `composer`, `models`, `context`, `detail`.
+- Optional `WRISTTHREADS_SCREEN` values for Watch simulator testing: `new` (project picker), `deck`, `running`, `composer`, `models`, `context`, `detail`.
 
 Run the unit test suite:
 
@@ -124,6 +138,8 @@ xcodebuild test \
   -destination "platform=iOS Simulator,name=iPhone 16 Pro" \
   CODE_SIGNING_ALLOWED=NO
 ```
+
+To test the complete Watch flow in demo mode, select the **WristThreadsWatch** scheme, choose a watchOS simulator, and press **Cmd + U**. The UI test picks a project, changes models, enters a prompt, sends it, and checks that the new thread opens. It makes no live T3 requests.
 
 ## Troubleshooting
 
@@ -138,6 +154,7 @@ Shared/
   DPoPSigner.swift            RFC 9449 ES256 DPoP JWT signing & JWK thumbprints
   PairingParser.swift         Parses QR codes, app.t3.codes links, t3code:// URLs, and manual entries
   T3Client.swift              Authenticated HTTPS client (pairing, token renewal, shell & bounded thread snapshots)
+  ThreadLaunch.swift          New thread request, first message, and launch acknowledgement
   T3WebSocketSession.swift    Effect RPC v4 JSON WebSocket client + iPhone background command relay
   ToolActivityFormatter.swift Human-readable tool & event names matching T3 Code
   WatchSyncBridge.swift       WatchConnectivity credential sync & command/model relay
@@ -146,8 +163,9 @@ Shared/
   WatchMarkdownView.swift     Lightweight native SwiftUI Markdown renderer for watchOS
   T3Theme.swift / T3Icons.swift  T3 iOS palette, project monograms, and official provider logos
 iOS/                          Minimal companion app (QR scanner, pairing sheet, Watch sync)
-Watch/                        Apple Watch app (sidebar inbox, pending deck, thread screen, composer, snooze)
-Tests/                        Unit tests (pairing, DPoP, fast ISO-8601 parsing, Markdown, tool formatting)
+Watch/                        Apple Watch app (sidebar inbox, pending deck, thread screen, new thread and reply composers, snooze)
+Tests/                        Unit tests (thread creation, pairing, DPoP, fast ISO-8601 parsing, Markdown, tool formatting)
+WatchUITests/                 New thread flow on the watchOS simulator
 ```
 
 ## License & Disclaimer

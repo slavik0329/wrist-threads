@@ -618,7 +618,7 @@ struct ThreadDetailView: View {
 
 // MARK: - Native Model Picker Sheet
 
-private struct ModelPickerSheet: View {
+struct ModelPickerSheet: View {
     @Bindable var store: EnvironmentStore
     let environmentId: String
     let currentSelection: ModelSelectionRecord?
@@ -642,6 +642,7 @@ private struct ModelPickerSheet: View {
                 } else {
                     ForEach(models) { item in
                         let isSelected = currentSelection?.model == item.slug
+                            && currentSelection?.resolvedInstanceId == item.instanceId
                         Button {
                             onSelect(item.selection)
                             WKInterfaceDevice.current().play(.click)

@@ -281,7 +281,7 @@ enum DemoData {
                     )
                 )
             )
-        default:
+        case "t-snooze":
             return LoadedThreadDetail(
                 latestMessages: [
                     ConversationMessageRecord(
@@ -301,6 +301,9 @@ enum DemoData {
                 ],
                 pendingRequest: nil
             )
+        default:
+            // Newly launched demo threads display their own shell message.
+            return LoadedThreadDetail(latestMessages: [], pendingRequest: nil)
         }
     }
 }

@@ -77,19 +77,25 @@ struct ProjectShell: Codable, Identifiable, Hashable, Sendable {
     let workspaceRoot: String?
     let archivedAt: String?
     let projectIcon: ProjectIconRecord?
+    let defaultModelSelection: ModelSelectionRecord?
+    let pinnedAt: String?
 
     init(
         id: String,
         title: String,
         workspaceRoot: String?,
         archivedAt: String?,
-        projectIcon: ProjectIconRecord? = nil
+        projectIcon: ProjectIconRecord? = nil,
+        defaultModelSelection: ModelSelectionRecord? = nil,
+        pinnedAt: String? = nil
     ) {
         self.id = id
         self.title = title
         self.workspaceRoot = workspaceRoot
         self.archivedAt = archivedAt
         self.projectIcon = projectIcon
+        self.defaultModelSelection = defaultModelSelection
+        self.pinnedAt = pinnedAt
     }
 }
 

@@ -88,3 +88,24 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID).tests
         GENERATE_INFOPLIST_FILE: YES
+
+  WatchUITests:
+    type: bundle.ui-testing
+    platform: watchOS
+    sources:
+      - path: WatchUITests
+    dependencies:
+      - target: WristThreadsWatch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_BUNDLE_ID).watchtests
+        TEST_TARGET_NAME: WristThreadsWatch
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  WristThreadsWatch:
+    build:
+      targets:
+        WristThreadsWatch: all
+        WatchUITests: [test]
+    test:
+      targets: [WatchUITests]

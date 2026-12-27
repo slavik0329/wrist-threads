@@ -1,0 +1,48 @@
+import XCTest
+
+final class WatchUITests: XCTestCase {
+    @MainActor
+    func testNewThread() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["WRISTTHREADS_DEMO"] = "1"
+        app.launch()
+        func snap(_ name: String) {
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        func button(_ text: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+        }
+        XCTAssertTrue(button("New Thread").waitForExistence(timeout: 12))
+        snap("Inbox")
+        button("New Thread").tap()
+        XCTAssertTrue(button("api-server").waitForExistence(timeout: 5))
+        snap("Projects")
+        button("api-server").tap()
+        let field = app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Send"].isEnabled)
+        snap("Composer")
+        button("Model,").tap()
+        XCTAssertTrue(button("Sonnet").waitForExistence(timeout: 5), app.debugDescription)
+        snap("Models")
+        button("Sonnet").tap()
+        XCTAssertTrue(button("Model, Sonnet").waitForExistence(timeout: 5), app.debugDescription)
+        field.tap()
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 6))
+        app.typeText("Run tests")
+        app.buttons["Done"].tap()
+        let send = app.buttons["Send"]
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        snap("Ready")
+        XCTAssertTrue(send.isEnabled)
+        XCTAssertTrue(send.isHittable)
+        send.tap()
+        XCTAssertTrue(app.buttons["Thread actions"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Run tests"].exists)
+        snap("Thread")
+    }
+}

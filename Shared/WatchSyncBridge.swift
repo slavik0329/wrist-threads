@@ -176,19 +176,29 @@ final class WatchSyncBridge: NSObject, WCSessionDelegate {
 
     /// Relays an `orchestration.dispatchCommand` JSON payload from Watch to iPhone over WatchConnectivity.
     func relayCommandToPhone(environmentId: String, commandJson: String) async throws {
-        let session = try await ensureActivatedSession()
+        _ = try await relayWrite(["rpcCommand": ["environmentId": environmentId, "commandJson": commandJson]])
+    }
 
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+    func relayLaunchToPhone(_ launch: ThreadLaunch) async throws -> ThreadLaunchReceipt {
+        let json = try T3Commands.encodeToJSONString(launch.payload)
+        let reply = try await relayWrite([
+            "rpcLaunchThread": ["environmentId": launch.environmentId, "commandJson": json]
+        ])
+        // Older companions acknowledge unknown messages with just "ok".
+        guard let data = reply["launchReceipt"] as? Data else {
+            throw RPCError.serverFailure("Update WristThreads on iPhone to start threads.")
+        }
+        return try ThreadLaunchReceipt.decode(data, expectedThreadId: launch.threadId)
+    }
+
+    private func relayWrite(_ message: [String: Any]) async throws -> [String: Any] {
+        let session = try await ensureActivatedSession()
+        return try await withCheckedThrowingContinuation { continuation in
             session.sendMessage(
-                [
-                    "rpcCommand": [
-                        "environmentId": environmentId,
-                        "commandJson": commandJson,
-                    ]
-                ],
+                message,
                 replyHandler: { reply in
                     if (reply["ok"] as? Bool) == true {
-                        continuation.resume()
+                        continuation.resume(returning: reply)
                     } else {
                         let msg = (reply["error"] as? String) ?? "Command failed on iPhone."
                         continuation.resume(throwing: RPCError.serverFailure(msg))
@@ -347,6 +357,19 @@ final class WatchSyncBridge: NSObject, WCSessionDelegate {
         didReceiveMessage message: [String: Any],
         replyHandler: @escaping ([String: Any]) -> Void
     ) {
+        if let rpc = message["rpcLaunchThread"] as? [String: Any],
+           let envId = rpc["environmentId"] as? String,
+           let commandJson = rpc["commandJson"] as? String {
+            Task {
+                do {
+                    let receipt = try await T3CommandRelay.shared.launchThread(environmentId: envId, commandJson: commandJson)
+                    replyHandler(["ok": true, "launchReceipt": try JSONEncoder().encode(receipt)])
+                } catch {
+                    replyHandler(["ok": false, "error": error.localizedDescription])
+                }
+            }
+            return
+        }
         if let rpc = message["rpcCommand"] as? [String: Any],
            let envId = rpc["environmentId"] as? String,
            let commandJson = rpc["commandJson"] as? String {

@@ -1,0 +1,96 @@
+import Foundation
+
+/// One launch includes the first message. Keep its IDs across retries in case
+/// T3 accepted the request but the phone lost the acknowledgement.
+struct ThreadLaunch: Sendable {
+    let environmentId: String
+    let projectId: String
+    let text: String
+    let model: ModelSelectionRecord
+    private let instanceId: String
+    let commandId: String
+    let threadId: String
+    let messageId: String
+
+    init(
+        environmentId: String,
+        projectId: String,
+        text: String,
+        model: ModelSelectionRecord?,
+        retrying previous: ThreadLaunch? = nil
+    ) throws {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw RPCError.serverFailure("Enter a first message.")
+        }
+        guard let model, let instance = model.resolvedInstanceId,
+              !instance.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !model.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw RPCError.serverFailure("Choose a model.")
+        }
+        if let previous, previous.environmentId == environmentId, previous.projectId == projectId,
+           previous.text == trimmed, previous.instanceId == instance, previous.model.model == model.model {
+            self = previous
+            return
+        }
+        self.environmentId = environmentId
+        self.projectId = projectId
+        self.text = trimmed
+        self.model = model
+        instanceId = instance
+        commandId = T3Commands.newCommandId()
+        threadId = UUID().uuidString.lowercased()
+        messageId = UUID().uuidString.lowercased()
+    }
+
+    var title: String {
+        let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return line.count <= 72 ? line : String(line.prefix(71)) + "…"
+    }
+
+    /// Input to orchestration.launchThread, which creates the thread and its
+    /// initial run together. The server chooses the project's current branch.
+    var payload: [String: Any] {
+        [
+            "commandId": commandId,
+            "creationSource": "mobile",
+            "threadId": threadId,
+            "projectId": projectId,
+            "title": title,
+            "generateTitle": true,
+            "modelSelection": ["instanceId": instanceId, "model": model.model],
+            "runtimeMode": "approval-required",
+            "interactionMode": "default",
+            "workspaceStrategy": ["type": "root"],
+            "initialMessage": ["messageId": messageId, "text": text, "attachments": []] as [String: Any],
+        ]
+    }
+
+    /// Show the accepted message immediately, even if the next Watch poll is offline.
+    func initialShell(now: Date = Date()) -> ThreadShell {
+        let timestamp = T3DateParser.formatISO(now)
+        return ThreadShell(
+            id: threadId, projectId: projectId, title: title, status: "preparing",
+            providerInstanceId: instanceId, modelSelection: model,
+            activeRunId: nil, activityRunStatus: nil, pendingRuntimeRequest: nil,
+            latestVisibleMessage: LatestMessageSummary(id: messageId, role: "user", text: text, updatedAt: timestamp),
+            lastError: nil, updatedAt: timestamp, createdAt: timestamp,
+            archivedAt: nil, settledOverride: nil, settledAt: nil, snoozedUntil: nil,
+            pinnedAt: nil, deletedAt: nil, lineage: nil, hasActionableProposedPlan: nil
+        )
+    }
+}
+
+/// Only the acknowledgement needs to cross WatchConnectivity, not the full projection.
+struct ThreadLaunchReceipt: Codable, Sendable {
+    let threadId: String
+    let sequence: Int?
+
+    static func decode(_ data: Data?, expectedThreadId: String) throws -> Self {
+        guard let data, let receipt = try? JSONDecoder().decode(Self.self, from: data),
+              receipt.threadId == expectedThreadId else {
+            throw RPCError.serverFailure("Couldn’t confirm the new thread. Check the inbox or retry.")
+        }
+        return receipt
+    }
+}

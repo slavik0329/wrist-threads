@@ -35,6 +35,7 @@ final class EnvironmentStore {
     private(set) var snoozedThreads: [WatchThread] = []
     private(set) var settledThreads: [WatchThread] = []
     private(set) var countsByEnv: [String: EnvironmentThreadCounts] = [:]
+    private(set) var projectsByEnv: [String: [ProjectShell]] = [:]
     private(set) var modelsByEnv: [String: [AvailableModel]] = [:]
     private var threadsById: [String: WatchThread] = [:]
 
@@ -49,8 +50,11 @@ final class EnvironmentStore {
     @ObservationIgnored private var cacheSaveTask: Task<Void, Never>?
     @ObservationIgnored private var fallbackPollTask: Task<Void, Never>?
 
-    init() {
-        if DemoData.isEnabled {
+    private let isDemo: Bool
+
+    init(isDemo: Bool = DemoData.isEnabled) {
+        self.isDemo = isDemo
+        if isDemo {
             self.environments = DemoData.environments
             self.snapshots = DemoData.snapshots()
             for env in environments {
@@ -100,11 +104,26 @@ final class EnvironmentStore {
         countsByEnv[environmentId] ?? .zero
     }
 
+    var newThreadEnvironments: [PairedEnvironment] {
+        environments.filter { selectedEnvironmentId == nil || $0.id == selectedEnvironmentId }
+    }
+
+    func suggestedModel(for project: ProjectShell, environmentId: String) -> ModelSelectionRecord? {
+        if let selection = project.defaultModelSelection, selection.resolvedInstanceId != nil {
+            return selection
+        }
+        let recent = snapshots[environmentId]?.threads.filter {
+            $0.isVisibleInInbox && $0.lineage?.isSubagent != true && $0.modelSelection?.resolvedInstanceId != nil
+        } ?? []
+        let inProject = recent.filter { $0.projectId == project.id }
+        return (inProject.isEmpty ? recent : inProject).max { $0.updatedDate < $1.updatedDate }?.modelSelection
+    }
+
     func models(for environmentId: String) -> [AvailableModel] {
         if let fetched = modelsByEnv[environmentId], !fetched.isEmpty {
             return fetched
         }
-        if DemoData.isEnabled {
+        if isDemo {
             return DemoData.models
         }
         // Synthesize immediately from models observed on threads in this environment.
@@ -130,7 +149,7 @@ final class EnvironmentStore {
     }
 
     func loadModels(for environmentId: String) async {
-        if DemoData.isEnabled {
+        if isDemo {
             modelsByEnv[environmentId] = DemoData.models
             return
         }
@@ -209,7 +228,7 @@ final class EnvironmentStore {
     }
 
     private func applySyncedEnvironments(_ incoming: [PairedEnvironment]) {
-        guard !DemoData.isEnabled else { return }
+        guard !isDemo else { return }
         guard incoming != environments else { return }
 
         let previousIds = Set(environments.map(\.id))
@@ -233,7 +252,7 @@ final class EnvironmentStore {
     // MARK: - Refresh & Live Streaming
 
     func connectAll(force: Bool = false) async {
-        guard !DemoData.isEnabled else { return }
+        guard !isDemo else { return }
         let targets = environments.filter { env in
             if connectingEnvIds.contains(env.id) { return false }
             if !force, sessions[env.id] != nil, healthByEnv[env.id] == .live {
@@ -273,7 +292,7 @@ final class EnvironmentStore {
     }
 
     func refreshAllHTTP() async {
-        guard !DemoData.isEnabled else { return }
+        guard !isDemo else { return }
         await withTaskGroup(of: Void.self) { group in
             for env in environments {
                 group.addTask {
@@ -284,7 +303,7 @@ final class EnvironmentStore {
     }
 
     func refreshEnvironment(_ initialEnv: PairedEnvironment) async {
-        guard !DemoData.isEnabled else { return }
+        guard !isDemo else { return }
         healthByEnv[initialEnv.id] = .connecting
         var env = initialEnv
         do {
@@ -331,7 +350,7 @@ final class EnvironmentStore {
 
     private func startFallbackPollingIfNeeded() {
         #if os(watchOS)
-        guard !DemoData.isEnabled, fallbackPollTask == nil else { return }
+        guard !isDemo, fallbackPollTask == nil else { return }
         fallbackPollTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(6))
@@ -430,7 +449,7 @@ final class EnvironmentStore {
     // MARK: - Detail Loading & Commands
 
     func loadThreadDetail(for thread: WatchThread) async throws -> LoadedThreadDetail {
-        if DemoData.isEnabled {
+        if isDemo {
             return DemoData.detail(for: thread.threadId)
         }
         guard let env = environments.first(where: { $0.id == thread.environmentId }) else {
@@ -446,7 +465,7 @@ final class EnvironmentStore {
     }
 
     func settle(_ thread: WatchThread) async throws {
-        if DemoData.isEnabled {
+        if isDemo {
             mutateDemoThread(thread) { old in
                 old.with(settledOverride: "settled", settledAt: T3DateParser.formatISO(Date()), snoozedUntil: nil)
             }
@@ -459,7 +478,7 @@ final class EnvironmentStore {
     }
 
     func unsettle(_ thread: WatchThread) async throws {
-        if DemoData.isEnabled {
+        if isDemo {
             mutateDemoThread(thread) { old in
                 old.with(settledOverride: "active", settledAt: nil, snoozedUntil: nil)
             }
@@ -472,7 +491,7 @@ final class EnvironmentStore {
     }
 
     func snooze(_ thread: WatchThread, until: Date) async throws {
-        if DemoData.isEnabled {
+        if isDemo {
             mutateDemoThread(thread) { old in
                 old.with(settledOverride: nil, settledAt: nil, snoozedUntil: T3DateParser.formatISO(until))
             }
@@ -485,7 +504,7 @@ final class EnvironmentStore {
     }
 
     func unsnooze(_ thread: WatchThread) async throws {
-        if DemoData.isEnabled {
+        if isDemo {
             mutateDemoThread(thread) { old in
                 old.with(settledOverride: old.settledOverride, settledAt: old.settledAt, snoozedUntil: nil)
             }
@@ -498,7 +517,7 @@ final class EnvironmentStore {
     }
 
     func respondApproval(_ thread: WatchThread, requestId: String, decision: String) async throws {
-        if DemoData.isEnabled {
+        if isDemo {
             mutateDemoThread(thread) { old in
                 old.clearingPendingRequest(newStatus: decision == "decline" ? "interrupted" : "running")
             }
@@ -511,7 +530,7 @@ final class EnvironmentStore {
     }
 
     func respondUserInput(_ thread: WatchThread, requestId: String, answers: [String: Any]) async throws {
-        if DemoData.isEnabled {
+        if isDemo {
             mutateDemoThread(thread) { old in
                 old.clearingPendingRequest(newStatus: "running")
             }
@@ -524,7 +543,7 @@ final class EnvironmentStore {
     }
 
     func dismissUserInput(_ thread: WatchThread, requestId: String) async throws {
-        if DemoData.isEnabled {
+        if isDemo {
             mutateDemoThread(thread) { old in
                 old.clearingPendingRequest(newStatus: "completed")
             }
@@ -536,6 +555,46 @@ final class EnvironmentStore {
         )
     }
 
+    func startThread(_ launch: ThreadLaunch) async throws -> String {
+        let envId = launch.environmentId
+        guard projectsByEnv[envId]?.contains(where: { $0.id == launch.projectId }) == true else {
+            throw RPCError.serverFailure("Project unavailable. Choose another project.")
+        }
+        let watchId = "\(envId)::\(launch.threadId)"
+        // A poll can confirm a launch before the relay replies or after a timeout.
+        if let existing = thread(for: watchId) { return existing.id }
+
+        let receipt: ThreadLaunchReceipt
+        if isDemo {
+            receipt = ThreadLaunchReceipt(threadId: launch.threadId, sequence: nil)
+        } else {
+            #if os(watchOS)
+            receipt = try await syncBridge.relayLaunchToPhone(launch)
+            #else
+            receipt = try await T3CommandRelay.shared.launchThread(
+                environmentId: envId, commandJson: T3Commands.encodeToJSONString(launch.payload)
+            )
+            #endif
+        }
+
+        guard let current = snapshots[envId] else { throw RPCError.notConnected }
+        if thread(for: watchId) == nil {
+            snapshots[envId] = CachedEnvironmentSnapshot(
+                environmentId: envId,
+                snapshotSequence: max(current.snapshotSequence, receipt.sequence ?? 0),
+                projects: current.projects,
+                threads: current.threads + [launch.initialShell()],
+                savedAt: Date()
+            )
+            rebuildDerivedState()
+            scheduleSaveCachedSnapshots()
+        }
+        if !isDemo {
+            Task { await refreshEnvironmentById(envId) }
+        }
+        return watchId
+    }
+
     func sendMessage(
         _ thread: WatchThread,
         text: String,
@@ -543,7 +602,7 @@ final class EnvironmentStore {
     ) async throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if DemoData.isEnabled {
+        if isDemo {
             mutateDemoThread(thread) { old in
                 old.clearingPendingRequest(newStatus: "running")
             }
@@ -561,7 +620,7 @@ final class EnvironmentStore {
     }
 
     func stop(_ thread: WatchThread) async throws {
-        if DemoData.isEnabled {
+        if isDemo {
             mutateDemoThread(thread) { old in
                 old.clearingPendingRequest(newStatus: "interrupted")
             }
@@ -575,7 +634,9 @@ final class EnvironmentStore {
 
     // MARK: - Snapshot Mutation, Coalescing & Derived Indexing
 
-    private func applySnapshot(_ snap: ShellSnapshotResponse, environmentId: String) {
+    func applySnapshot(_ snap: ShellSnapshotResponse, environmentId: String) {
+        // A poll started before a successful launch must not erase the new thread.
+        guard snap.snapshotSequence >= (snapshots[environmentId]?.snapshotSequence ?? 0) else { return }
         pendingEventsByEnv.removeValue(forKey: environmentId)
         snapshots[environmentId] = CachedEnvironmentSnapshot(
             environmentId: environmentId,
@@ -729,6 +790,7 @@ final class EnvironmentStore {
         var nextSettled: [WatchThread] = []
         var nextById: [String: WatchThread] = [:]
         var nextCounts: [String: EnvironmentThreadCounts] = [:]
+        var nextProjects: [String: [ProjectShell]] = [:]
 
         for env in environments {
             guard let snap = snapshots[env.id] else {
@@ -740,6 +802,11 @@ final class EnvironmentStore {
             projectMap.reserveCapacity(snap.projects.count)
             for proj in snap.projects {
                 projectMap[proj.id] = proj
+            }
+
+            nextProjects[env.id] = snap.projects.filter { $0.archivedAt == nil }.sorted { lhs, rhs in
+                if (lhs.pinnedAt != nil) != (rhs.pinnedAt != nil) { return lhs.pinnedAt != nil }
+                return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
             }
 
             let includedInFilter = (selectedEnvironmentId == nil || selectedEnvironmentId == env.id)
@@ -795,6 +862,7 @@ final class EnvironmentStore {
         if readyThreads != nextReady { readyThreads = nextReady }
         if snoozedThreads != nextSnoozed { snoozedThreads = nextSnoozed }
         if settledThreads != nextSettled { settledThreads = nextSettled }
+        if projectsByEnv != nextProjects { projectsByEnv = nextProjects }
         if countsByEnv != nextCounts { countsByEnv = nextCounts }
         if threadsById != nextById { threadsById = nextById }
     }
@@ -826,7 +894,7 @@ final class EnvironmentStore {
     }
 
     private func scheduleSaveCachedSnapshots() {
-        guard !DemoData.isEnabled else { return }
+        guard !isDemo else { return }
         cacheSaveTask?.cancel()
         let copy = snapshots
         let cacheKey = Self.snapshotCacheKey
