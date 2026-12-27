@@ -9,6 +9,7 @@ struct PendingRequestView: View {
     @Binding var isBusy: Bool
     let refresh: () async -> Void
     let scrollToQuestion: () -> Void
+    var onSubmitted: (String) -> Void = { _ in }
 
     @State private var submitted = false
     @State private var errorMessage: String?
@@ -182,6 +183,7 @@ struct PendingRequestView: View {
 
     private func markSubmitted() {
         submitted = true
+        if let request { onSubmitted(request.requestId) }
         WKInterfaceDevice.current().play(.success)
     }
 

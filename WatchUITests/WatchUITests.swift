@@ -158,21 +158,47 @@ extension WatchUITests {
         XCTAssertTrue(app.buttons["Data"].isSelected)
         tap("Send answers")
         XCTAssertTrue(app.staticTexts["Which checks?"].waitForNonExistence(timeout: 5))
+        assertShowingWork(in: app)
+        let response = app.staticTexts["Final checks passed."]
+        XCTAssertTrue(response.wait(for: \.isHittable, toEqual: true, timeout: 6), app.debugDescription)
     }
 
     @MainActor
-    private func compose(_ message: String, in app: XCUIApplication) {
+    private func assertShowingWork(in app: XCUIApplication) {
+        let title = app.staticTexts["live-work-title"]
+        XCTAssertTrue(title.wait(for: \.isHittable, toEqual: true, timeout: 4), app.debugDescription)
+        XCTAssertLessThan(title.frame.midY, app.frame.midY, app.debugDescription)
+    }
+
+    @MainActor
+    private func enterReply(_ message: String, in app: XCUIApplication) {
         let field = app.textFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.tap()
         XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 6))
         app.typeText(message)
         app.buttons["Done"].tap()
+    }
+
+    @MainActor
+    private func compose(_ message: String, in app: XCUIApplication) {
+        enterReply(message, in: app)
         if !app.buttons["Steer now"].waitForExistence(timeout: 2) {
             app.buttons["Send"].tap()
         }
         XCTAssertTrue(app.buttons["Steer now"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(app.buttons["Queue next"].exists)
+    }
+
+    @MainActor
+    func testReplyShowsNewActivity() {
+        let app = demo("detail")
+        enterReply("Run checks", in: app)
+        if !app.staticTexts["Sent"].waitForExistence(timeout: 2) {
+            app.buttons["Send"].tap()
+        }
+        XCTAssertTrue(app.staticTexts["Sent"].waitForExistence(timeout: 5), app.debugDescription)
+        assertShowingWork(in: app)
     }
 
     @MainActor
@@ -183,6 +209,15 @@ extension WatchUITests {
         XCTAssertTrue(app.staticTexts["Phone unavailable"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(app.textFields.firstMatch.value as? String, "Try again")
         XCTAssertTrue(app.buttons["Send"].isEnabled)
+    }
+
+    @MainActor
+    func testSteerShowsCurrentActivity() {
+        let app = demo("composer")
+        compose("Check the layout", in: app)
+        app.buttons["Steer now"].tap()
+        XCTAssertTrue(app.staticTexts["Steer requested"].waitForExistence(timeout: 5))
+        assertShowingWork(in: app)
     }
 
     @MainActor

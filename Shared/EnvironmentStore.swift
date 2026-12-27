@@ -633,7 +633,7 @@ final class EnvironmentStore {
 
     func loadThreadDetail(for thread: WatchThread) async throws -> LoadedThreadDetail {
         if isDemo {
-            if thread.threadId == "t-sync", thread.shell.status == "completed" {
+            if thread.threadId == "t-sync" || thread.threadId == "t-migration", thread.shell.status == "completed" {
                 return LoadedThreadDetail(latestMessages: [
                     ConversationMessageRecord(id: "final", role: "assistant", text: "Final checks passed.",
                                               createdAt: nil, updatedAt: nil)

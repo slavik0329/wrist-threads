@@ -23,7 +23,7 @@ struct ThreadDetailView: View {
     @State private var errorMessage: String?
     @State private var didInitialScroll = false
     @State private var position = ScrollPosition()
-    @State private var scrolledManually = false
+    @State private var scrollMode = ScrollMode.automatic
     @State private var history = ThreadHistory()
     @State private var loadingHistory = false
     @State private var historyFailed = false
@@ -31,6 +31,45 @@ struct ThreadDetailView: View {
 
     private var thread: WatchThread? {
         store.thread(for: threadId)
+    }
+
+    private enum ScrollMode: Equatable {
+        case automatic
+        case reading
+        case following(submittedRequest: String?)
+    }
+
+    // A send can be accepted before the refreshed shell and messages arrive.
+    // Observe the content that actually changed, ignoring timer ticks and polls.
+    private struct ThreadUpdate: Equatable {
+        let messageID: String?
+        let isAssistant: Bool
+        let running: Bool
+        let work: ActiveWorkSummary?
+        let requestID: String?
+
+        func target(after previous: Self?, submitted: String?) -> String? {
+            if let requestID, requestID != submitted {
+                return "pending-card"
+            }
+            // A reply can arrive while the run is still marked as working.
+            if let previous, previous.messageID != messageID, isAssistant {
+                return messageID
+            }
+            return running ? "work-card" : messageID
+        }
+    }
+
+    private var updateAfterSend: ThreadUpdate? {
+        guard case .following = scrollMode, reply.text.isEmpty, let thread else { return nil }
+        let latest = history.visible.last
+        return ThreadUpdate(
+            messageID: latest?.id ?? thread.shell.latestVisibleMessage?.id,
+            isAssistant: (latest?.role ?? thread.shell.latestVisibleMessage?.role) == "assistant",
+            running: thread.shell.isRunning,
+            work: detail?.activeWork,
+            requestID: thread.shell.pendingRuntimeRequest?.id ?? detail?.pendingRequest?.requestId
+        )
     }
 
     private var completedReply: ConversationMessageRecord? {
@@ -61,7 +100,8 @@ struct ThreadDetailView: View {
                             PendingRequestView(
                                 store: store, thread: thread, request: detail?.pendingRequest,
                                 isBusy: $isBusy, refresh: reloadDetail,
-                                scrollToQuestion: { proxy.scrollTo("pending-card", anchor: .top) }
+                                scrollToQuestion: { proxy.scrollTo("pending-card", anchor: .top) },
+                                onSubmitted: { followAfterSend(requestID: $0) }
                             )
                             .id(detail?.pendingRequest?.requestId)
                             .disabled(isLoading && detail?.pendingRequest?.requestId != thread.shell.pendingRuntimeRequest?.id)
@@ -112,9 +152,9 @@ struct ThreadDetailView: View {
             .scrollPosition($position)
             .onScrollPhaseChange { _, phase, context in
                 if phase == .interacting {
-                    scrolledManually = true
+                    scrollMode = .reading
                     didInitialScroll = true
-                } else if phase == .idle, scrolledManually, context.geometry.visibleRect.minY < context.geometry.containerSize.height * 0.65,
+                } else if phase == .idle, scrollMode == .reading, context.geometry.visibleRect.minY < context.geometry.containerSize.height * 0.65,
                           history.hasOlder, !historyFailed {
                     loadingHistory = true
                 }
@@ -131,8 +171,17 @@ struct ThreadDetailView: View {
             }
             .onChange(of: completedReply) { _, last in
                 // Removing the work card can leave only the composer in view.
-                guard let last, !scrolledManually, reply.text.isEmpty, thread?.shell.needsAttention == false else { return }
+                guard let last, scrollMode == .automatic, reply.text.isEmpty, thread?.shell.needsAttention == false else { return }
                 DispatchQueue.main.async { proxy.scrollTo(last.id, anchor: .top) }
+            }
+            .onChange(of: updateAfterSend) { previous, update in
+                guard let update, case .following(let submitted) = scrollMode,
+                      let target = update.target(after: previous, submitted: submitted) else { return }
+                DispatchQueue.main.async {
+                    guard updateAfterSend == update else { return }
+                    proxy.scrollTo(target, anchor: .top)
+                    if target == "pending-card" { scrollMode = .automatic }
+                }
             }
             .onAppear {
                 store.recordVisit(threadId: threadId)
@@ -265,8 +314,8 @@ struct ThreadDetailView: View {
             // Every state change (including running -> completed) gets one immediate fetch.
             await reloadDetail()
             if DemoData.isEnabled {
-                if ProcessInfo.processInfo.environment["WRISTTHREADS_SCREEN"] == "finishing",
-                   let thread, thread.shell.isRunning {
+                let screen = ProcessInfo.processInfo.environment["WRISTTHREADS_SCREEN"]
+                if screen == "finishing" || screen == "questions", let thread, thread.shell.isRunning {
                     do { try await Task.sleep(for: .seconds(3)) } catch { return }
                     store.finishDemoRun(thread)
                 }
@@ -331,7 +380,7 @@ struct ThreadDetailView: View {
     private func messageSection(_ thread: WatchThread) -> some View {
         if history.hasOlder {
             Button {
-                scrolledManually = true
+                scrollMode = .reading
                 loadingHistory = true
             } label: {
                 Group {
@@ -456,6 +505,7 @@ struct ThreadDetailView: View {
                     .frame(width: 14, height: 14)
                     .fixedSize()
                 Text("Working")
+                    .accessibilityIdentifier("live-work-title")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(T3Theme.working)
                     .lineLimit(1)
@@ -636,6 +686,11 @@ struct ThreadDetailView: View {
 
     // MARK: - Helpers
 
+    private func followAfterSend(requestID: String? = nil) {
+        didInitialScroll = true
+        scrollMode = .following(submittedRequest: requestID)
+    }
+
     private func requestSend(_ thread: WatchThread) {
         guard !isBusy, !reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let current = store.thread(for: thread.id) else { return }
@@ -657,7 +712,7 @@ struct ThreadDetailView: View {
                     reply.finishSend(accepted: true)
                     WKInterfaceDevice.current().play(.success)
                     guard reply.text.isEmpty else { return }
-                    scrolledManually = false
+                    followAfterSend()
                     switch delivery {
                     case .steer: deliveryNotice = "Steer requested"
                     case .queue: deliveryNotice = "Queue requested"
@@ -705,7 +760,7 @@ struct ThreadDetailView: View {
         do {
             let fresh = try await store.loadThreadDetail(for: thread)
             guard !Task.isCancelled, generation == loadGeneration else { return }
-            history.refresh(fresh, preservingPosition: scrolledManually)
+            history.refresh(fresh, preservingPosition: scrollMode == .reading)
             detail = fresh
             loadError = nil
         } catch {
