@@ -241,3 +241,44 @@ extension WatchUITests {
         XCTAssertTrue(app.staticTexts["New idea"].exists)
     }
 }
+
+extension WatchUITests {
+    @MainActor
+    func testImageGallery() {
+        let app = demo("images")
+        let first = app.buttons["Open image, First"]
+        XCTAssertTrue(first.waitForExistence(timeout: 12), app.debugDescription)
+        first.tap()
+        XCTAssertTrue(app.staticTexts["1 / 2"].waitForExistence(timeout: 4), app.debugDescription)
+        app.swipeLeft()
+        XCTAssertTrue(app.staticTexts["2 / 2"].waitForExistence(timeout: 4), app.debugDescription)
+        app.buttons["Previous image"].tap()
+        XCTAssertTrue(app.staticTexts["1 / 2"].waitForExistence(timeout: 3))
+        let enlarged = app.images["First"]
+        XCTAssertTrue(enlarged.waitForExistence(timeout: 3), app.debugDescription)
+        XCTAssertEqual(enlarged.value as? String, "100%")
+        XCUIDevice.shared.rotateDigitalCrown(delta: 0.45)
+        if enlarged.value as? String == "100%" { XCUIDevice.shared.rotateDigitalCrown(delta: -0.45) }
+        XCTAssertNotEqual(enlarged.value as? String, "100%")
+        enlarged.doubleTap()
+        XCTAssertEqual(enlarged.value as? String, "100%")
+    }
+
+    @MainActor
+    func testImageRetry() {
+        let app = demo("image-offline")
+        let retry = app.buttons["Retry image, Original"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 12), app.debugDescription)
+        retry.tap()
+        XCTAssertTrue(app.buttons["Open image, Original"].waitForExistence(timeout: 4), app.debugDescription)
+        let tools = app.buttons["Tool images (1)"]
+        if !tools.isHittable {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        XCTAssertTrue(tools.isHittable, app.debugDescription)
+        tools.tap()
+        XCTAssertTrue(app.buttons["Retry image, Reference"].waitForExistence(timeout: 4), app.debugDescription)
+    }
+}

@@ -1,87 +1,63 @@
 import SwiftUI
 
-/// Lightweight native SwiftUI Markdown renderer tuned for watchOS readability and speed.
-struct WatchMarkdownView: View {
-    let markdown: String
-    let isExpanded: Bool
-    let textColor: Color
-
-    init(
-        _ markdown: String,
-        isExpanded: Bool = true,
-        textColor: Color = T3Theme.foreground
-    ) {
-        self.markdown = markdown
-        self.isExpanded = isExpanded
-        self.textColor = textColor
+struct MessageContent {
+    enum Part {
+        case text(MarkdownBlock, AttributedString?)
+        case image(Int)
     }
+    private(set) var images: [ThreadImage]
+    private(set) var parts: [Part] = []
 
-    var body: some View {
-        let blocks = MarkdownBlock.parse(markdown, maxBlocks: isExpanded ? 250 : 4)
-        LazyVStack(alignment: .leading, spacing: 5) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                blockView(block)
+    init(_ markdown: String, attachments: [ThreadImage], isExpanded: Bool) {
+        images = attachments
+        // Represent multiple uploads with one tile. Swiping reveals the rest.
+        if !images.isEmpty { parts.append(.image(0)) }
+        for block in MarkdownBlock.parse(markdown, maxBlocks: isExpanded ? 250 : 4) {
+            let raw: String
+            switch block {
+            case .code:
+                parts.append(.text(block, nil))
+                continue
+            case .heading(_, let text), .paragraph(let text), .bullet(let text), .numbered(_, let text):
+                raw = text
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    @ViewBuilder
-    private func blockView(_ block: MarkdownBlock) -> some View {
-        switch block {
-        case .heading(let level, let text):
-            Text(inlineAttributed(text))
-                .font(level <= 2 ? .footnote.weight(.bold) : .caption.weight(.bold))
-                .foregroundStyle(textColor)
-                .fixedSize(horizontal: false, vertical: true)
-
-        case .paragraph(let text):
-            Text(inlineAttributed(text))
-                .font(.footnote)
-                .foregroundStyle(textColor.opacity(0.92))
-                .lineLimit(isExpanded ? nil : 5)
-                .fixedSize(horizontal: false, vertical: true)
-
-        case .bullet(let text):
-            HStack(alignment: .top, spacing: 5) {
-                Text("•")
-                    .font(.footnote.weight(.bold))
-                    .foregroundStyle(T3Theme.secondary)
-                Text(inlineAttributed(text))
-                    .font(.footnote)
-                    .foregroundStyle(textColor.opacity(0.92))
-                    .lineLimit(isExpanded ? nil : 4)
-                    .fixedSize(horizontal: false, vertical: true)
+            guard raw.contains("![") else {
+                parts.append(.text(block, nil))
+                continue
             }
 
-        case .numbered(let prefix, let text):
-            HStack(alignment: .top, spacing: 4) {
-                Text(prefix)
-                    .font(.footnote.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(T3Theme.secondary)
-                Text(inlineAttributed(text))
-                    .font(.footnote)
-                    .foregroundStyle(textColor.opacity(0.92))
-                    .lineLimit(isExpanded ? nil : 4)
-                    .fixedSize(horizontal: false, vertical: true)
+            // Foundation understands escaping, encoded paths, linked images and inline code.
+            let attributed = Self.inlineAttributed(raw)
+            var start = attributed.startIndex
+            var previous: URL?
+            for run in attributed.runs {
+                guard let url = run.imageURL else { previous = nil; continue }
+                let alt = String(attributed[run.range].characters).replacingOccurrences(of: "\u{FFFC}", with: "")
+                guard let image = ThreadImage.markdown(url, alt: alt) else { continue }
+                if start < run.range.lowerBound {
+                    appendText(block, attributed[start..<run.range.lowerBound])
+                }
+                if previous != url {
+                    parts.append(.image(images.count))
+                    images.append(image)
+                }
+                previous = url
+                start = run.range.upperBound
             }
-
-        case .code(let content):
-            Text(content)
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(T3Theme.foreground.opacity(0.9))
-                .lineLimit(isExpanded ? nil : 6)
-                .padding(6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(T3Theme.screen, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(T3Theme.borderSubtle, lineWidth: 1)
-                )
+            if start < attributed.endIndex { appendText(block, attributed[start...]) }
         }
     }
 
-    private func inlineAttributed(_ raw: String) -> AttributedString {
+    private mutating func appendText(_ block: MarkdownBlock, _ slice: AttributedSubstring) {
+        guard let first = slice.characters.firstIndex(where: { !$0.isWhitespace }),
+              let last = slice.characters.lastIndex(where: { !$0.isWhitespace }) else { return }
+        var text = AttributedString(slice[first...last])
+        // Unsupported images show only their alt text, with no external load.
+        text.imageURL = nil
+        parts.append(.text(block, text))
+    }
+
+    static func inlineAttributed(_ raw: String) -> AttributedString {
         let cleaned = Self.cleanLinksForWatch(raw)
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace
@@ -101,12 +77,113 @@ struct WatchMarkdownView: View {
     static func cleanLinksForWatch(_ text: String) -> String {
         guard text.contains("](") else { return text }
         var result = text
-        let pattern = #"\[([^\]]+)\]\((file://[^)]+|/[^)]+)\)"#
+        let pattern = #"(?<!!)\[([^\]]+)\]\((file://[^)]+|/[^)]+)\)"#
         if let regex = try? NSRegularExpression(pattern: pattern) {
             let range = NSRange(result.startIndex..., in: result)
             result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: "`$1`")
         }
         return result
+    }
+}
+
+/// Lightweight native SwiftUI Markdown renderer tuned for watchOS readability and speed.
+struct WatchMarkdownView<Preview: View>: View {
+    let markdown: String
+    let attachments: [ThreadImage]
+    let isExpanded: Bool
+    let onToggle: () -> Void
+    @ViewBuilder let preview: ([ThreadImage], Int) -> Preview
+
+    private let textColor = T3Theme.foreground
+
+    var body: some View {
+        let content = MessageContent(markdown, attachments: attachments, isExpanded: isExpanded)
+        if content.images.isEmpty {
+            // Preserve the single tap target and readable text children for ordinary replies.
+            Button(action: onToggle) {
+                LazyVStack(alignment: .leading, spacing: 5) {
+                    ForEach(Array(content.parts.enumerated()), id: \.offset) { _, part in
+                        if case .text(let block, let attributed) = part {
+                            blockView(block, attributed: attributed)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+        } else {
+            LazyVStack(alignment: .leading, spacing: 5) {
+                ForEach(Array(content.parts.enumerated()), id: \.offset) { _, part in
+                    switch part {
+                    case .text(let block, let attributed):
+                        Button(action: onToggle) {
+                            blockView(block, attributed: attributed)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    case .image(let index):
+                        preview(content.images, index)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private func blockView(_ block: MarkdownBlock, attributed: AttributedString?) -> some View {
+        switch block {
+        case .heading(let level, let text):
+            Text(attributed ?? MessageContent.inlineAttributed(text))
+                .font(level <= 2 ? .footnote.weight(.bold) : .caption.weight(.bold))
+                .foregroundStyle(textColor)
+                .fixedSize(horizontal: false, vertical: true)
+
+        case .paragraph(let text):
+            Text(attributed ?? MessageContent.inlineAttributed(text))
+                .font(.footnote)
+                .foregroundStyle(textColor.opacity(0.92))
+                .lineLimit(isExpanded ? nil : 5)
+                .fixedSize(horizontal: false, vertical: true)
+
+        case .bullet(let text):
+            HStack(alignment: .top, spacing: 5) {
+                Text("•")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(T3Theme.secondary)
+                Text(attributed ?? MessageContent.inlineAttributed(text))
+                    .font(.footnote)
+                    .foregroundStyle(textColor.opacity(0.92))
+                    .lineLimit(isExpanded ? nil : 4)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+        case .numbered(let prefix, let text):
+            HStack(alignment: .top, spacing: 4) {
+                Text(prefix)
+                    .font(.footnote.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(T3Theme.secondary)
+                Text(attributed ?? MessageContent.inlineAttributed(text))
+                    .font(.footnote)
+                    .foregroundStyle(textColor.opacity(0.92))
+                    .lineLimit(isExpanded ? nil : 4)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+        case .code(let content):
+            Text(content)
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(T3Theme.foreground.opacity(0.9))
+                .lineLimit(isExpanded ? nil : 6)
+                .padding(6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(T3Theme.screen, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(T3Theme.borderSubtle, lineWidth: 1)
+                )
+        }
     }
 }
 

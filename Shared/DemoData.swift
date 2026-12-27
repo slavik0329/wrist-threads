@@ -212,6 +212,17 @@ enum DemoData {
     }
 
     static func detail(for threadId: String) -> LoadedThreadDetail {
+        let screen = ProcessInfo.processInfo.environment["WRISTTHREADS_SCREEN"]
+        if screen == "images" || screen == "image-offline" {
+            let upload = ConversationMessageRecord(id: "photo", role: "user", text: "", createdAt: nil, updatedAt: nil,
+                images: [ThreadImage(source: .attachment("photo"), label: "Original")])
+            let reply = ConversationMessageRecord(id: "result", role: "assistant",
+                text: "Two options\n![First](/demo/first.png)\n![Second](/demo/second.png)",
+                createdAt: nil, updatedAt: nil)
+            return LoadedThreadDetail(latestMessages: [screen == "images" ? reply : upload],
+                toolImages: [ThreadImage(source: .tool(itemId: "tool", index: 0), label: "Reference")],
+                pendingRequest: nil)
+        }
         switch threadId {
         case "t-deploy":
             return LoadedThreadDetail(

@@ -600,6 +600,12 @@ actor T3CommandRelay {
         return T3Commands.parseAvailableModels(from: data)
     }
 
+    func resolveImage(_ request: ThreadImageRequest) async throws -> Data {
+        guard let data = try await callRPC(environmentId: request.environmentId, tag: "assets.createUrl",
+                                           payload: request.assetPayload()) else { throw PreviewError.unavailable }
+        return data
+    }
+
     private func callRPC(environmentId: String, tag: String, payload: Any) async throws -> Data? {
         var environments = KeychainStore.loadEnvironments()
         guard let index = environments.firstIndex(where: { $0.id == environmentId }) else {
@@ -617,6 +623,8 @@ actor T3CommandRelay {
             do {
                 return try await existing.callRPC(tag: tag, payload: payload)
             } catch {
+                // A missing image doesn't mean the command connection is broken.
+                if tag == "assets.createUrl", case RPCError.serverFailure = error { throw error }
                 await existing.close()
                 sessions.removeValue(forKey: environmentId)
                 // A lost acknowledgement does not mean the reply failed to arrive.
@@ -640,6 +648,7 @@ actor T3CommandRelay {
         do {
             return try await session.callRPC(tag: tag, payload: payload)
         } catch {
+            if tag == "assets.createUrl", case RPCError.serverFailure = error { throw error }
             await session.close()
             sessions.removeValue(forKey: environmentId)
             throw error

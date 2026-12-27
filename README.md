@@ -28,6 +28,14 @@ The Watch confirms replies, approvals, and answers as soon as the iPhone reports
 
 Each machine refreshes independently, so a slow connection to one machine doesn't delay the others. The inbox reports connectivity and last sync for the selected machines. It shows **All caught up** only when all of them have synced successfully in the past 30 seconds.
 
+## View images on Apple Watch
+
+Open a thread to see uploaded images and local Markdown images alongside the conversation. A message can contain just a photo. Tap a preview to enlarge it. Swipe or use the arrows for more images in that message. Turn the Digital Crown to zoom, drag to pan, or double-tap to zoom in and back out. **Tool images** opens up to eight recent images when T3 includes their paths or image descriptors in the thread.
+
+Install the updated companion on both devices. The Watch requests visible pictures through the iPhone, which uses the paired T3 environment to retrieve and resize them. Each preview is at most 48 KiB. Recent previews stay in memory for five minutes. If an image fails to load, check the iPhone connection and tap **Retry**. The rest of the conversation remains usable.
+
+External image URLs, ordinary file links, and interactive HTML results do not load as images. Animated formats show one frame. The iPhone skips originals over 20 MiB or 100 megapixels.
+
 ## Open WristThreads from your watch face
 
 Touch and hold the watch face, tap **Edit**, swipe to **Complications**, then tap a slot and choose **WristThreads**. Press the Digital Crown to save. Tap the complication to open the app, even before pairing.
@@ -152,7 +160,7 @@ WristThreads accepts all standard T3 Code pairing formats:
 You can preview the full UI in the Xcode Simulator without connecting to a live server by setting the environment variable `WRISTTHREADS_DEMO=1`:
 
 - `WRISTTHREADS_DEMO=1` opens the Watch inbox or iPhone companion with sample environments and threads.
-- For Watch simulator testing, set `WRISTTHREADS_SCREEN` to `new` (project picker), `deck`, `questions`, `running`, `finishing`, `offline`, `composer`, `models`, `context`, or `detail`.
+- For Watch simulator testing, set `WRISTTHREADS_SCREEN` to `new` (project picker), `deck`, `questions`, `running`, `finishing`, `offline`, `composer`, `models`, `context`, `detail`, `images` (gallery), or `image-offline` (retry).
 
 Run the unit test suite:
 

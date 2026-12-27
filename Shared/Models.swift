@@ -667,6 +667,7 @@ struct ConversationMessageRecord: Decodable, Identifiable, Hashable, Sendable {
     let text: String
     let createdAt: String?
     let updatedAt: String?
+    var images: [ThreadImage] = []
 }
 
 struct ApprovalOptionRecord: Codable, Hashable, Sendable {
@@ -712,11 +713,12 @@ struct TurnItemRecord: Decodable, Identifiable, Sendable {
     let streaming: Bool?
     let options: [ApprovalOptionRecord]?
     let questions: [UserInputQuestionRecord]?
+    private(set) var images: [ThreadImage] = []
 
     private enum CodingKeys: String, CodingKey {
         case id, type, status, title, requestId, requestKind, prompt, reason
         case text, toolName, toolIcon, fileName, input, pattern, patterns, streaming
-        case options, questions
+        case options, questions, viewedImagePath, output, outputOmitted
     }
 
     init(
@@ -788,6 +790,17 @@ struct TurnItemRecord: Decodable, Identifiable, Sendable {
         self.questions = (self.type == "user_input_request")
             ? (try? c.decodeIfPresent([UserInputQuestionRecord].self, forKey: .questions))
             : nil
+        if type == "dynamic_tool" {
+            if let path = try? c.decode(String.self, forKey: .viewedImagePath),
+               let image = ThreadImage.localPath(path) {
+                images = [image]
+            } else if (try? c.decode(Bool.self, forKey: .outputOmitted)) != true,
+                      let output = try? c.decode(ToolImageOutput.self, forKey: .output) {
+                for index in 0..<output.count {
+                    images.append(ThreadImage(source: .tool(itemId: id, index: index), label: "Tool image \(index + 1)"))
+                }
+            }
+        }
     }
 }
 
@@ -834,6 +847,7 @@ struct ResolvedPendingRequest: Equatable, Sendable {
 
 struct LoadedThreadDetail: Sendable {
     let latestMessages: [ConversationMessageRecord]
+    let toolImages: [ThreadImage]
     let queuedReplies: [QueuedReply]
     let pendingRequest: ResolvedPendingRequest?
     let hasUnresolvedRequest: Bool
@@ -841,12 +855,14 @@ struct LoadedThreadDetail: Sendable {
 
     init(
         latestMessages: [ConversationMessageRecord],
+        toolImages: [ThreadImage] = [],
         queuedReplies: [QueuedReply] = [],
         pendingRequest: ResolvedPendingRequest?,
         hasUnresolvedRequest: Bool = false,
         activeWork: ActiveWorkSummary? = nil
     ) {
         self.latestMessages = latestMessages
+        self.toolImages = toolImages
         self.queuedReplies = queuedReplies
         self.pendingRequest = pendingRequest
         self.hasUnresolvedRequest = hasUnresolvedRequest

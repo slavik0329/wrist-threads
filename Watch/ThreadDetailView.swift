@@ -8,6 +8,7 @@ struct ThreadDetailView: View {
     @State private var detail: LoadedThreadDetail?
     @State private var isLoading = false
     @State private var isBusy = false
+    @State private var gallery: ImageGallery?
     @State private var showSnooze = false
     @State private var showModelPicker = false
     @State private var showActionsSheet = false
@@ -58,6 +59,13 @@ struct ThreadDetailView: View {
                         if thread.shell.isRunning {
                             liveWorkCard(thread)
                                 .id("work-card")
+                        }
+
+                        if let images = detail?.toolImages, !images.isEmpty {
+                            Button("Tool images (\(images.count))", systemImage: "photo.stack") {
+                                gallery = ImageGallery(thread: thread, images: images, index: 0)
+                            }
+                            .font(.caption)
                         }
 
                         if let replies = detail?.queuedReplies, !replies.isEmpty {
@@ -133,6 +141,9 @@ struct ThreadDetailView: View {
                     .accessibilityLabel("Thread actions")
                 }
             }
+        }
+        .sheet(item: $gallery) { gallery in
+            ImageViewer(gallery: gallery, cache: store.imageCache)
         }
         .sheet(isPresented: $showSnooze) {
             if let thread {
@@ -297,7 +308,9 @@ struct ThreadDetailView: View {
                 ForEach(Array(messages.enumerated()), id: \.element.id) { index, msg in
                     let isLast = (index == messages.count - 1)
                     messageRow(
+                        thread: thread,
                         id: msg.id,
+                        images: msg.images,
                         role: msg.role,
                         rawText: msg.text,
                         defaultExpanded: isLast
@@ -308,7 +321,9 @@ struct ThreadDetailView: View {
         } else if let fallback = thread.shell.latestVisibleMessage,
                   !fallback.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             messageRow(
+                thread: thread,
                 id: fallback.id,
+                images: [],
                 role: fallback.role,
                 rawText: fallback.text,
                 defaultExpanded: true
@@ -335,42 +350,33 @@ struct ThreadDetailView: View {
 
     @ViewBuilder
     private func messageRow(
+        thread: WatchThread,
         id: String,
+        images: [ThreadImage],
         role: String,
         rawText: String,
         defaultExpanded: Bool
     ) -> some View {
-        let expanded = defaultExpanded ? !expandedMessageIds.contains(id) : expandedMessageIds.contains(id)
-        let isUser = (role == "user")
-
-        if isUser {
+        let expanded = defaultExpanded != expandedMessageIds.contains(id)
+        let content = WatchMarkdownView(markdown: rawText, attachments: images, isExpanded: expanded,
+                                        onToggle: { toggleExpanded(id) }) { pictures, index in
+            let selection = ImageGallery(thread: thread, images: pictures, index: index)
+            ThreadImageView(gallery: selection, cache: store.imageCache) {
+                gallery = selection
+            }
+            .id(selection.request)
+        }
+        if role == "user" {
             HStack {
                 Spacer(minLength: 14)
-                Button {
-                    toggleExpanded(id)
-                } label: {
-                    WatchMarkdownView(rawText, isExpanded: expanded, textColor: T3Theme.foreground)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 7)
-                        .background(
-                            RoundedRectangle(cornerRadius: 13)
-                                .fill(T3Theme.cardElevated)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 13)
-                                        .stroke(T3Theme.border, lineWidth: 1)
-                                )
-                        )
-                }
-                .buttonStyle(.plain)
+                content
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+                    .background(T3Theme.cardElevated, in: RoundedRectangle(cornerRadius: 13))
+                    .overlay(RoundedRectangle(cornerRadius: 13).stroke(T3Theme.border, lineWidth: 1))
             }
         } else {
-            Button {
-                toggleExpanded(id)
-            } label: {
-                WatchMarkdownView(rawText, isExpanded: expanded, textColor: T3Theme.foreground)
-                    .padding(.horizontal, 2)
-            }
-            .buttonStyle(.plain)
+            content.padding(.horizontal, 2)
         }
     }
 

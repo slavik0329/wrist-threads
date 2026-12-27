@@ -271,7 +271,7 @@ actor T3Client {
         }
         let visibleMessages = allMessages.filter { msg in
             !queuedIDs.contains(msg.id) && (msg.role == "user" || msg.role == "assistant") &&
-            !msg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            (!msg.images.isEmpty || !msg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         let messages = visibleMessages.suffix(6)
         let requests = projection.runtimeRequests
@@ -308,9 +308,18 @@ actor T3Client {
         }
 
         let activeWork = extractActiveWork(from: items)
+        var seen = Set<ThreadImage.Source>()
+        var recentImages: [ThreadImage] = []
+        recent: for item in items.reversed() where !item.images.isEmpty {
+            for image in item.images where seen.insert(image.source).inserted {
+                recentImages.append(image)
+                if recentImages.count == 8 { break recent }
+            }
+        }
 
         return LoadedThreadDetail(
             latestMessages: Array(messages),
+            toolImages: recentImages,
             queuedReplies: replies,
             pendingRequest: resolved,
             hasUnresolvedRequest: resolved == nil && !pending.isEmpty,

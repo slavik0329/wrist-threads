@@ -56,6 +56,7 @@ final class EnvironmentStore {
     private var threadsById: [String: WatchThread] = [:]
 
     let client = T3Client()
+    @ObservationIgnored let imageCache = ThreadImageCache()
     @ObservationIgnored private let syncBridge = WatchSyncBridge.shared
     @ObservationIgnored private var snapshots: [String: CachedEnvironmentSnapshot] = [:]
     // Only change the displayed thread. Never write an unconfirmed Settle to the cache.
@@ -331,6 +332,7 @@ final class EnvironmentStore {
     }
 
     private func clearEnvironmentState(id: String) {
+        imageCache.remove(environmentId: id)
         pollTasks.removeValue(forKey: id)?.cancel()
         modelLoads.removeValue(forKey: id)?.cancel()
         modelsByEnv.removeValue(forKey: id)
@@ -639,7 +641,7 @@ final class EnvironmentStore {
             }
             let detail = DemoData.detail(for: thread.threadId)
             return LoadedThreadDetail(
-                latestMessages: detail.latestMessages, queuedReplies: demoQueue[thread.id] ?? [],
+                latestMessages: detail.latestMessages, toolImages: detail.toolImages, queuedReplies: demoQueue[thread.id] ?? [],
                 pendingRequest: thread.shell.needsAttention ? detail.pendingRequest : nil, activeWork: detail.activeWork
             )
         }

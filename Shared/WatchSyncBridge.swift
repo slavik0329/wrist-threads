@@ -176,11 +176,11 @@ final class WatchSyncBridge: NSObject, WCSessionDelegate {
 
     /// Relays an `orchestration.dispatchCommand` JSON payload from Watch to iPhone over WatchConnectivity.
     func relayCommandToPhone(environmentId: String, commandJson: String) async throws {
-        _ = try await relayWrite(["rpcCommand": ["environmentId": environmentId, "commandJson": commandJson]])
+        _ = try await relayRequest(["rpcCommand": ["environmentId": environmentId, "commandJson": commandJson]])
     }
 
     func relayEnsureScratch(environmentId: String) async throws -> String {
-        let reply = try await relayWrite(["rpcEnsureScratch": environmentId])
+        let reply = try await relayRequest(["rpcEnsureScratch": environmentId])
         guard let id = reply["projectId"] as? String, !id.isEmpty else {
             throw RPCError.serverFailure("Update WristThreads on iPhone to use No Project.")
         }
@@ -189,7 +189,7 @@ final class WatchSyncBridge: NSObject, WCSessionDelegate {
 
     func relayLaunchToPhone(_ launch: ThreadLaunch) async throws -> ThreadLaunchReceipt {
         let json = try T3Commands.encodeToJSONString(launch.payload)
-        let reply = try await relayWrite([
+        let reply = try await relayRequest([
             "rpcLaunchThread": ["environmentId": launch.environmentId, "commandJson": json]
         ])
         // Older companions acknowledge unknown messages with just "ok".
@@ -199,7 +199,13 @@ final class WatchSyncBridge: NSObject, WCSessionDelegate {
         return try ThreadLaunchReceipt.decode(data, expectedThreadId: launch.threadId)
     }
 
-    private func relayWrite(_ message: [String: Any]) async throws -> [String: Any] {
+    func relayImage(_ request: ThreadImageRequest) async throws -> Data {
+        let reply = try await relayRequest(["rpcImagePreview": try JSONEncoder().encode(request)])
+        guard let data = reply["preview"] as? Data else { throw PreviewError.updatePhone }
+        return data
+    }
+
+    private func relayRequest(_ message: [String: Any]) async throws -> [String: Any] {
         let session = try await ensureActivatedSession()
         return try await withCheckedThrowingContinuation { continuation in
             session.sendMessage(
@@ -365,6 +371,22 @@ final class WatchSyncBridge: NSObject, WCSessionDelegate {
         didReceiveMessage message: [String: Any],
         replyHandler: @escaping ([String: Any]) -> Void
     ) {
+        #if os(iOS)
+        if let data = message["rpcImagePreview"] as? Data {
+            Task {
+                do {
+                    let request = try JSONDecoder().decode(ThreadImageRequest.self, from: data)
+                    let preview = try await PhoneImagePreview.load(request)
+                    replyHandler(["ok": true, "preview": preview])
+                } catch {
+                    // Transport errors can include the server's signed URL.
+                    let reason = (error as? PreviewError) ?? .unavailable
+                    replyHandler(["ok": false, "error": reason.localizedDescription])
+                }
+            }
+            return
+        }
+        #endif
         if let envId = message["rpcEnsureScratch"] as? String {
             Task {
                 do {
