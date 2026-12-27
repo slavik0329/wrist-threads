@@ -132,6 +132,8 @@ extension WatchUITests {
         reveal(app.staticTexts["Changes live traffic."], in: app)
         reveal(app.buttons["Allow"], in: app)
         XCTAssertTrue(app.buttons["Decline"].exists)
+        app.buttons["Allow"].tap()
+        XCTAssertTrue(app.buttons["Allow"].waitForNonExistence(timeout: 5), app.debugDescription)
     }
 
     @MainActor
@@ -188,6 +190,7 @@ extension WatchUITests {
         let app = demo("composer")
         compose("Run tests", in: app)
         app.buttons["Queue next"].tap()
+        XCTAssertTrue(app.staticTexts["Queue requested"].waitForExistence(timeout: 5), app.debugDescription)
         let cancel = app.buttons["Cancel queued reply, Run tests"]
         XCTAssertTrue(cancel.waitForExistence(timeout: 5), app.debugDescription)
         cancel.tap()

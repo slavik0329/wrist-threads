@@ -3,6 +3,51 @@ import XCTest
 
 final class ComplicationStatusTests: XCTestCase {
     @MainActor
+    func testRepeatedSnapshotRestoresFreshnessAndExpiresHiddenSnooze() async throws {
+        let store = EnvironmentStore(isDemo: true)
+        let thread = try XCTUnwrap(store.readyThreads.first)
+        let start = Date()
+        try await store.snooze(thread, until: start.addingTimeInterval(60))
+        let snoozed = try XCTUnwrap(store.thread(for: thread.id))
+        let expiry = try XCTUnwrap(snoozed.snoozedUntilDate)
+        let snap = ShellSnapshotResponse(schemaVersion: nil, snapshotSequence: 100, projects: [],
+                                         threads: [snoozed.shell], archivedThreads: nil)
+        store.applySnapshot(snap, environmentId: thread.environmentId, at: start)
+        store.selectedEnvironmentId = thread.environmentId
+        store.healthByEnv[thread.environmentId] = .error("Offline")
+        let retry = start.addingTimeInterval(45)
+        XCTAssertFalse(store.inboxSync(at: retry).isCurrent)
+        store.applySnapshot(snap, environmentId: thread.environmentId, at: retry)
+        XCTAssertTrue(store.inboxSync(at: retry).isCurrent)
+        XCTAssertEqual(store.inboxSync(at: retry).lastSync, retry)
+        XCTAssertEqual(store.snoozedThreads.map(\.id), [thread.id])
+
+        store.selectedEnvironmentId = try XCTUnwrap(store.environments.first { $0.id != thread.environmentId }).id
+        store.applySnapshot(snap, environmentId: thread.environmentId, at: expiry)
+        XCTAssertEqual(store.counts(for: thread.environmentId).ready, 1)
+        XCTAssertEqual(store.thread(for: thread.id)?.bucket, .ready)
+        XCTAssertTrue(store.readyThreads.isEmpty)
+    }
+
+    @MainActor
+    func testSameSequenceStillExpandsPreviewAndUpdatesProjects() throws {
+        let store = EnvironmentStore(isDemo: true)
+        func snapshot(preview: String, project: String) throws -> ShellSnapshotResponse {
+            try JSONDecoder().decode(ShellSnapshotResponse.self, from: Data("""
+            {"snapshotSequence":100,"projects":[{"id":"p","title":"\(project)"}],"threads":[
+              {"id":"t","projectId":"p","title":"Example","status":"completed","createdAt":"then","updatedAt":"now",
+               "latestVisibleMessage":{"id":"m","role":"assistant","text":"\(preview)","updatedAt":"now"}}
+            ]}
+            """.utf8))
+        }
+        store.applySnapshot(try snapshot(preview: "Short…", project: "Old"), environmentId: "env-mac")
+        store.applySnapshot(try snapshot(preview: "Short preview expanded", project: "Old"), environmentId: "env-mac")
+        XCTAssertEqual(store.thread(for: "env-mac::t")?.shell.latestVisibleMessage?.text, "Short preview expanded")
+        store.applySnapshot(try snapshot(preview: "Short preview expanded", project: "New"), environmentId: "env-mac")
+        XCTAssertEqual(store.thread(for: "env-mac::t")?.projectTitle, "New")
+    }
+
+    @MainActor
     func testCountsFollowInboxActionsAcrossAllMachines() async throws {
         let store = EnvironmentStore(isDemo: true)
         let initial = try XCTUnwrap(store.complicationStatus)

@@ -37,7 +37,7 @@ struct PendingRequestView: View {
                     Task { await refresh() }
                 }
             }
-            if isBusy {
+            if isBusy && !submitted {
                 ProgressView().frame(maxWidth: .infinity)
             }
             if let errorMessage {
@@ -81,7 +81,8 @@ struct PendingRequestView: View {
                 }
                 Button {
                     submit {
-                        try await store.respondApproval(thread, requestId: id, decision: option.decision)
+                        try await store.respondApproval(thread, requestId: id, decision: option.decision,
+                                                        onAccepted: markSubmitted)
                     }
                 } label: {
                     Text(option.label).font(.footnote.bold())
@@ -176,7 +177,12 @@ struct PendingRequestView: View {
 
     private func sendAnswers(_ questions: [UserInputQuestionRecord], id: String) {
         guard let answers = draft.answers(for: questions) else { return }
-        submit { try await store.respondUserInput(thread, requestId: id, answers: answers) }
+        submit { try await store.respondUserInput(thread, requestId: id, answers: answers, onAccepted: markSubmitted) }
+    }
+
+    private func markSubmitted() {
+        submitted = true
+        WKInterfaceDevice.current().play(.success)
     }
 
     private func submit(_ send: @escaping () async throws -> Void) {
@@ -187,9 +193,10 @@ struct PendingRequestView: View {
             defer { isBusy = false }
             do {
                 try await send()
-                submitted = true
-                WKInterfaceDevice.current().play(.success)
-                await refresh()
+                // Both parent views reload when the pending request changes.
+                if store.thread(for: thread.id)?.shell.pendingRuntimeRequest?.id == thread.shell.pendingRuntimeRequest?.id {
+                    await refresh()
+                }
             } catch {
                 errorMessage = error.localizedDescription
                 WKInterfaceDevice.current().play(.failure)

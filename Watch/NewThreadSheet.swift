@@ -115,6 +115,7 @@ private struct NewThreadComposer: View {
     @State private var errorMessage: String?
 
     var body: some View {
+        let catalog = store.modelsByEnv[environmentId] ?? []
         ScrollView {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 5) {
@@ -151,7 +152,7 @@ private struct NewThreadComposer: View {
                                     .font(.footnote.weight(.medium))
                                     .lineLimit(2)
                                     .minimumScaleFactor(0.8)
-                                if let level = model?.effortLabel(in: store.models(for: environmentId)) {
+                                if let level = model?.effortLabel(in: catalog) {
                                     Text(level).font(.caption2).foregroundStyle(.secondary)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
@@ -164,7 +165,7 @@ private struct NewThreadComposer: View {
                         .background(T3Theme.cardElevated, in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Model, \(model?.composerLabel(in: store.models(for: environmentId)) ?? "Choose model")")
+                    .accessibilityLabel("Model, \(model?.composerLabel(in: catalog) ?? "Choose model")")
 
                     Button(action: start) {
                         Group {

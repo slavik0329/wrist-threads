@@ -165,6 +165,30 @@ extension RequestDraftTests {
     }
 
     @MainActor
+    func testOnlyAcceptedActionsSignalSuccessOnce() async throws {
+        let store = EnvironmentStore(isDemo: true)
+        var confirmations: [String] = []
+        let approval = try XCTUnwrap(store.needsYouThreads.first { $0.shell.pendingRuntimeRequest?.isQuestion == false })
+        let question = try XCTUnwrap(store.needsYouThreads.first { $0.shell.pendingRuntimeRequest?.isQuestion == true })
+        let running = try XCTUnwrap(store.runningThreads.first)
+        try await store.respondApproval(approval, requestId: "req-deploy", decision: "accept") {
+            confirmations.append("approval")
+        }
+        try await store.respondUserInput(question, requestId: "req-migration", answers: ["q-1": "Dry run"]) {
+            confirmations.append("answer")
+        }
+        try await store.sendMessage(running, text: "Next", delivery: .queue) { confirmations.append("queue") }
+        try await store.sendMessage(running, text: "  ", delivery: .queue) { XCTFail("Empty message acknowledged") }
+        do {
+            try await store.sendMessage(running, text: "Late", delivery: .steer(runId: "old")) {
+                XCTFail("Rejected message acknowledged")
+            }
+            XCTFail("Expected a stale run error")
+        } catch RPCError.serverFailure {}
+        XCTAssertEqual(confirmations, ["approval", "answer", "queue"])
+    }
+
+    @MainActor
     func testSteerIsBoundToCurrentRunAndCompletionTriggersReload() async throws {
         let store = EnvironmentStore(isDemo: true)
         let running = try XCTUnwrap(store.runningThreads.first)

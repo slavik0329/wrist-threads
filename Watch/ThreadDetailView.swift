@@ -223,9 +223,6 @@ struct ThreadDetailView: View {
         } message: { queued in
             Text(queued.text)
         }
-        .task(id: threadId) {
-            if let thread { await store.loadModels(for: thread.environmentId) }
-        }
         .task(id: thread?.shell.detailRefreshKey) {
             // Every state change (including running -> completed) gets one immediate fetch.
             await reloadDetail()
@@ -490,7 +487,7 @@ struct ThreadDetailView: View {
     private func composerSection(_ thread: WatchThread) -> some View {
         let trimmed = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let activeSelection = selectedModel ?? thread.shell.modelSelection
-        let activeModelName = activeSelection?.composerLabel(in: store.models(for: thread.environmentId)) ?? "Model"
+        let activeModelName = activeSelection?.composerLabel(in: store.modelsByEnv[thread.environmentId] ?? []) ?? "Model"
 
         return VStack(alignment: .leading, spacing: 6) {
             if let deliveryNotice {
@@ -600,16 +597,22 @@ struct ThreadDetailView: View {
     private func sendDraft(_ thread: WatchThread, delivery: ReplyDelivery) {
         guard !isBusy, let message = reply.beginSend() else { return }
         let modelToUse = selectedModel
-        runAction {
+        runAction(successHaptic: false) {
             do {
-                try await store.sendMessage(thread, text: message, delivery: delivery, modelSelection: modelToUse)
-                reply.finishSend(accepted: true)
-                switch delivery {
-                case .steer: deliveryNotice = "Steer requested"
-                case .queue: deliveryNotice = "Queue requested"
-                case .start: deliveryNotice = nil
+                var acceptedKey: ThreadShell.DetailRefreshKey?
+                try await store.sendMessage(thread, text: message, delivery: delivery, modelSelection: modelToUse) {
+                    acceptedKey = self.thread?.shell.detailRefreshKey
+                    reply.finishSend(accepted: true)
+                    WKInterfaceDevice.current().play(.success)
+                    guard reply.text.isEmpty else { return }
+                    switch delivery {
+                    case .steer: deliveryNotice = "Steer requested"
+                    case .queue: deliveryNotice = "Queue requested"
+                    case .start: deliveryNotice = "Sent"
+                    }
                 }
-                await reloadDetail()
+                // A changed key already starts a detail fetch via .task above.
+                if self.thread?.shell.detailRefreshKey == acceptedKey { await reloadDetail() }
             } catch {
                 reply.finishSend(accepted: false)
                 throw error
@@ -638,7 +641,7 @@ struct ThreadDetailView: View {
         }
     }
 
-    private func runAction(_ work: @escaping () async throws -> Void) {
+    private func runAction(successHaptic: Bool = true, _ work: @escaping () async throws -> Void) {
         guard !isBusy else { return }
         isBusy = true
         errorMessage = nil
@@ -646,7 +649,7 @@ struct ThreadDetailView: View {
             defer { isBusy = false }
             do {
                 try await work()
-                WKInterfaceDevice.current().play(.success)
+                if successHaptic { WKInterfaceDevice.current().play(.success) }
             } catch {
                 errorMessage = error.localizedDescription
                 WKInterfaceDevice.current().play(.failure)

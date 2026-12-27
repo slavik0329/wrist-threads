@@ -14,7 +14,7 @@ This fork of [hezi/wrist-threads](https://github.com/hezi/wrist-threads) adds **
 
 1. Tap **New Thread**. **No Project** comes first and starts a conversation in its own T3-managed folder. With multiple machines visible, choose the machine next. The most recently viewed named project on a visible machine appears directly below **No Project**. Visits in T3 and on the Watch count. Remaining projects are grouped by machine with pinned projects first, including projects with no threads.
 2. Tap **First message** to dictate or type. Review the text and tap the model to change it. The Watch suggests the project's model from the T3 snapshot, then the most recently used model in the project or on that machine. If there's no suggestion, tap **Model**.
-3. Tap **Thinking** at the top of the model picker to change the current model’s effort. When switching to a model that supports effort, choose a level or **Default**. Larger catalogs include **Find model** and provider lists. The same picker works for replies. The paired iPhone supplies supported levels from T3, so update both apps.
+3. Tap **Thinking** at the top of the model picker to change the current model’s effort. When switching to a model that supports effort, choose a level or **Default**. Larger catalogs include **Find model** and provider lists. The same picker works for replies. The Watch asks the paired iPhone for the full list and supported levels when you open the picker. Until then it uses the model shown on the thread or project.
 4. For a named project, tap **Current Branch** to choose where the thread runs. **Current Branch** uses the project folder. **New Worktree** asks T3 to create a separate Git worktree from the current local commit (`HEAD`), excluding uncommitted changes. This requires a Git project with a commit.
 5. Tap the blue **↑ Send** button. New threads request **Full Access** in either workspace, so the agent can edit files and run commands without waiting for approval. The Watch opens the new thread. If sending fails, the draft stays open. Retry with the same text, model, effort and workspace to reuse the request IDs.
 
@@ -24,7 +24,9 @@ The companion uses T3 Code's `orchestration.launchThread` RPC to send the first 
 
 Type or dictate a follow-up. During a running turn, choose **Steer now** to ask T3 to apply the message to that turn or **Queue next** to send it as a separate turn. Steering depends on the provider. While the agent is starting or waiting for input, the Watch offers queueing only. Tap a queued reply above the composer and choose **Remove** to cancel it before it starts. If the run changes before you steer, the Watch keeps the draft so you can review it.
 
-The thread refreshes again when a run finishes. If it can't fetch the latest response, tap **Retry**. The inbox reports connectivity and last sync for the selected machines. It shows **All caught up** only when all of them have synced successfully in the past 30 seconds.
+The Watch confirms replies, approvals, and answers as soon as the iPhone reports that T3 accepted them. The conversation can take a moment to catch up. The thread refreshes again when a run finishes. If it can't fetch the latest response, tap **Retry**.
+
+Each machine refreshes independently, so a slow connection to one machine doesn't delay the others. The inbox reports connectivity and last sync for the selected machines. It shows **All caught up** only when all of them have synced successfully in the past 30 seconds.
 
 ## Open WristThreads from your watch face
 

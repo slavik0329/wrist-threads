@@ -80,11 +80,14 @@ final class EnvironmentStore {
     @ObservationIgnored private var sessions: [String: T3WebSocketSession] = [:]
     @ObservationIgnored private var connectingEnvIds: Set<String> = []
     @ObservationIgnored private var detailCache: [String: LoadedThreadDetail] = [:]
+    @ObservationIgnored private var modelLoads: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var demoQueue: [String: [QueuedReply]] = [:]
     @ObservationIgnored private var pendingEventsByEnv: [String: [ShellStreamEvent]] = [:]
     @ObservationIgnored private var flushTask: Task<Void, Never>?
     @ObservationIgnored private var cacheSaveTask: Task<Void, Never>?
-    @ObservationIgnored private var fallbackPollTask: Task<Void, Never>?
+    @ObservationIgnored private var pollTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var pollingEnabled = false
+    @ObservationIgnored private var nextSnoozeExpiry = Date.distantFuture
 
     private let isDemo: Bool
 
@@ -292,21 +295,29 @@ final class EnvironmentStore {
     }
 
     func loadModels(for environmentId: String) async {
+        guard environments.contains(where: { $0.id == environmentId }) else { return }
+        if let pending = modelLoads[environmentId] {
+            await pending.value
+            return
+        }
         if isDemo {
             modelsByEnv[environmentId] = DemoData.models
             return
         }
-        #if os(watchOS)
-        if let fetched = try? await syncBridge.relayFetchModelsFromPhone(environmentId: environmentId),
-           !fetched.isEmpty {
-            modelsByEnv[environmentId] = fetched
+        let task = Task { [weak self] in
+            #if os(watchOS)
+            let fetched = try? await WatchSyncBridge.shared.relayFetchModelsFromPhone(environmentId: environmentId)
+            #else
+            let fetched = try? await T3CommandRelay.shared.fetchModels(environmentId: environmentId)
+            #endif
+            guard !Task.isCancelled, let self else { return }
+            self.modelLoads.removeValue(forKey: environmentId)
+            if let fetched, !fetched.isEmpty {
+                self.modelsByEnv[environmentId] = fetched
+            }
         }
-        #else
-        if let fetched = try? await T3CommandRelay.shared.fetchModels(environmentId: environmentId),
-           !fetched.isEmpty {
-            modelsByEnv[environmentId] = fetched
-        }
-        #endif
+        modelLoads[environmentId] = task
+        await task.value
     }
 
     // MARK: - Pairing & Watch Sync
@@ -319,18 +330,25 @@ final class EnvironmentStore {
         return paired
     }
 
-    func removeEnvironment(id: String) {
+    private func clearEnvironmentState(id: String) {
+        pollTasks.removeValue(forKey: id)?.cancel()
+        modelLoads.removeValue(forKey: id)?.cancel()
+        modelsByEnv.removeValue(forKey: id)
         if let session = sessions.removeValue(forKey: id) {
             Task { await session.close() }
         }
         connectingEnvIds.remove(id)
         pendingEventsByEnv.removeValue(forKey: id)
-        environments.removeAll { $0.id == id }
         snapshots.removeValue(forKey: id)
         refreshedAtByEnv.removeValue(forKey: id)
         healthByEnv.removeValue(forKey: id)
         scratchIDs.removeValue(forKey: id)
         if watchVisits.removeValue(forKey: id) != nil { saveVisits() }
+    }
+
+    func removeEnvironment(id: String) {
+        clearEnvironmentState(id: id)
+        environments.removeAll { $0.id == id }
         if selectedEnvironmentId == id {
             selectedEnvironmentId = nil
         }
@@ -380,16 +398,7 @@ final class EnvironmentStore {
         let previousIds = Set(environments.map(\.id))
         let nextIds = Set(incoming.map(\.id))
         for removed in previousIds.subtracting(nextIds) {
-            if let session = sessions.removeValue(forKey: removed) {
-                Task { await session.close() }
-            }
-            connectingEnvIds.remove(removed)
-            pendingEventsByEnv.removeValue(forKey: removed)
-            snapshots.removeValue(forKey: removed)
-            refreshedAtByEnv.removeValue(forKey: removed)
-            healthByEnv.removeValue(forKey: removed)
-            scratchIDs.removeValue(forKey: removed)
-            if watchVisits.removeValue(forKey: removed) != nil { saveVisits() }
+            clearEnvironmentState(id: removed)
         }
         environments = incoming
         if let selectedEnvironmentId, !nextIds.contains(selectedEnvironmentId) {
@@ -398,7 +407,13 @@ final class EnvironmentStore {
         rebuildDerivedState()
         KeychainStore.saveEnvironments(incoming)
         scheduleSaveCachedSnapshots()
-        Task { await connectAll(force: false) }
+        Task {
+            #if os(watchOS)
+            // Credentials can arrive after the Watch app has gone to sleep.
+            guard pollingEnabled else { return }
+            #endif
+            await connectAll(force: false)
+        }
     }
 
     // MARK: - Refresh & Live Streaming
@@ -407,6 +422,7 @@ final class EnvironmentStore {
         guard !isDemo else { return }
         #if os(watchOS)
         // Keep retrying even if no machine was reachable at launch.
+        pollingEnabled = true
         startFallbackPollingIfNeeded()
         #endif
         let targets = environments.filter { env in
@@ -430,8 +446,9 @@ final class EnvironmentStore {
     func disconnectAll() {
         flushTask?.cancel()
         flushTask = nil
-        fallbackPollTask?.cancel()
-        fallbackPollTask = nil
+        pollingEnabled = false
+        for task in pollTasks.values { task.cancel() }
+        pollTasks.removeAll()
         pendingEventsByEnv.removeAll()
         connectingEnvIds.removeAll()
 
@@ -506,15 +523,15 @@ final class EnvironmentStore {
 
     private func startFallbackPollingIfNeeded() {
         #if os(watchOS)
-        guard !isDemo, fallbackPollTask == nil else { return }
-        fallbackPollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(6))
-                guard !Task.isCancelled, let self else { break }
-                await withTaskGroup(of: Void.self) { group in
-                    for env in self.environments where !self.connectingEnvIds.contains(env.id) {
-                        group.addTask { await self.refreshEnvironmentById(env.id) }
-                    }
+        // Each machine waits six seconds from its own last response.
+        for env in environments where pollTasks[env.id] == nil {
+            let id = env.id
+            pollTasks[id] = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(6)) } catch { return }
+                    guard !Task.isCancelled, let self else { return }
+                    if self.connectingEnvIds.contains(id) { continue }
+                    await self.refreshEnvironmentById(id)
                 }
             }
         }
@@ -548,7 +565,7 @@ final class EnvironmentStore {
                 guard let self else { return }
                 self.sessions.removeValue(forKey: envId)
                 #if os(watchOS)
-                if error != nil {
+                if self.pollingEnabled, error != nil {
                     self.startFallbackPollingIfNeeded()
                 }
                 #else
@@ -570,18 +587,23 @@ final class EnvironmentStore {
         }
     }
 
-    private func dispatchCommand(environmentId: String, command: [String: Any]) async throws {
+    private func dispatchCommand(
+        environmentId: String, command: [String: Any], onAccepted: () -> Void = {}
+    ) async throws {
         #if os(watchOS)
         // Watch does all reads directly over HTTPS; write commands relay through iPhone's WebSocket
         // because watchOS blocks direct WebSockets (Apple TN3135).
         let commandJson = try T3Commands.encodeToJSONString(command)
         try await syncBridge.relayCommandToPhone(environmentId: environmentId, commandJson: commandJson)
+        // Confirm the write now. Keep conflicting actions locked while the
+        // subsequent read reconciles state, even if that read ultimately fails.
+        onAccepted()
         await refreshEnvironmentById(environmentId)
-        return
         #else
         if let existing = sessions[environmentId] {
             do {
                 try await existing.dispatchCommand(command)
+                onAccepted()
                 flushPendingEventsNow()
                 return
             } catch {
@@ -595,6 +617,7 @@ final class EnvironmentStore {
             try await openWebSocket(for: env, afterSequence: seq)
             if let session = sessions[environmentId] {
                 try await session.dispatchCommand(command)
+                onAccepted()
                 flushPendingEventsNow()
                 return
             }
@@ -712,29 +735,37 @@ final class EnvironmentStore {
         )
     }
 
-    func respondApproval(_ thread: WatchThread, requestId: String, decision: String) async throws {
+    func respondApproval(
+        _ thread: WatchThread, requestId: String, decision: String, onAccepted: () -> Void = {}
+    ) async throws {
         if isDemo {
             mutateDemoThread(thread) { old in
                 old.clearingPendingRequest(newStatus: decision == "decline" ? "interrupted" : "running")
             }
+            onAccepted()
             return
         }
         try await dispatchCommand(
             environmentId: thread.environmentId,
-            command: T3Commands.respondApproval(threadId: thread.threadId, requestId: requestId, decision: decision)
+            command: T3Commands.respondApproval(threadId: thread.threadId, requestId: requestId, decision: decision),
+            onAccepted: onAccepted
         )
     }
 
-    func respondUserInput(_ thread: WatchThread, requestId: String, answers: [String: Any]) async throws {
+    func respondUserInput(
+        _ thread: WatchThread, requestId: String, answers: [String: Any], onAccepted: () -> Void = {}
+    ) async throws {
         if isDemo {
             mutateDemoThread(thread) { old in
                 old.clearingPendingRequest(newStatus: "running")
             }
+            onAccepted()
             return
         }
         try await dispatchCommand(
             environmentId: thread.environmentId,
-            command: T3Commands.respondUserInput(threadId: thread.threadId, requestId: requestId, answers: answers)
+            command: T3Commands.respondUserInput(threadId: thread.threadId, requestId: requestId, answers: answers),
+            onAccepted: onAccepted
         )
     }
 
@@ -802,7 +833,8 @@ final class EnvironmentStore {
         _ thread: WatchThread,
         text: String,
         delivery: ReplyDelivery,
-        modelSelection: ModelSelectionRecord? = nil
+        modelSelection: ModelSelectionRecord? = nil,
+        onAccepted: () -> Void = {}
     ) async throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -825,6 +857,7 @@ final class EnvironmentStore {
             } else {
                 mutateDemoThread(current) { $0.clearingPendingRequest(newStatus: "running") }
             }
+            onAccepted()
             return
         }
         try await dispatchCommand(
@@ -834,7 +867,8 @@ final class EnvironmentStore {
                 text: trimmed,
                 delivery: delivery,
                 modelSelection: modelSelection
-            )
+            ),
+            onAccepted: onAccepted
         )
     }
 
@@ -864,14 +898,21 @@ final class EnvironmentStore {
 
     // MARK: - Snapshot Mutation, Coalescing & Derived Indexing
 
-    func applySnapshot(_ snap: ShellSnapshotResponse, environmentId: String) {
+    func applySnapshot(_ snap: ShellSnapshotResponse, environmentId: String, at now: Date = Date()) {
         guard environments.contains(where: { $0.id == environmentId }) else { return }
         // A poll started before a successful launch must not erase the new thread.
-        guard snap.snapshotSequence >= (snapshots[environmentId]?.snapshotSequence ?? 0) else { return }
+        let previous = snapshots[environmentId]
+        guard snap.snapshotSequence >= (previous?.snapshotSequence ?? 0) else { return }
         pendingEventsByEnv.removeValue(forKey: environmentId)
-        let now = Date()
-        refreshedAtByEnv[environmentId] = now
+        let hadFullSnapshot = refreshedAtByEnv.updateValue(now, forKey: environmentId) != nil
         healthByEnv[environmentId] = .live
+        // The disk cache can be truncated at the very same sequence. A newer
+        // sequence can also resolve an optimistic settle with unchanged rows.
+        if hadFullSnapshot, let previous, previous.snapshotSequence == snap.snapshotSequence,
+           previous.projects == snap.projects, previous.threads == snap.threads {
+            if now >= nextSnoozeExpiry { rebuildDerivedState(now: now) }
+            return
+        }
         snapshots[environmentId] = CachedEnvironmentSnapshot(
             environmentId: environmentId,
             snapshotSequence: snap.snapshotSequence,
@@ -879,7 +920,7 @@ final class EnvironmentStore {
             threads: snap.threads,
             savedAt: now
         )
-        rebuildDerivedState()
+        rebuildDerivedState(now: now)
         scheduleSaveCachedSnapshots()
     }
 
@@ -1015,8 +1056,8 @@ final class EnvironmentStore {
     }
 
     /// Single-pass indexing of all visible threads into pre-sorted buckets + O(1) lookup dictionary.
-    private func rebuildDerivedState() {
-        let now = Date()
+    private func rebuildDerivedState(now: Date = Date()) {
+        nextSnoozeExpiry = .distantFuture
         var nextNeedsYou: [WatchThread] = []
         var nextRunning: [WatchThread] = []
         var nextReady: [WatchThread] = []
@@ -1068,6 +1109,9 @@ final class EnvironmentStore {
                     shell: shell,
                     now: now
                 )
+                if let until = watchThread.snoozedUntilDate, until > now {
+                    nextSnoozeExpiry = min(nextSnoozeExpiry, until)
+                }
 
                 switch watchThread.bucket {
                 case .needsYou:

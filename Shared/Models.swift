@@ -245,6 +245,8 @@ struct ModelSelectionRecord: Codable, Hashable, Sendable {
         Self.shortenModelSlug(model)
     }
 
+    private static let versionSeparator = try? NSRegularExpression(pattern: #"(?<=\d)-(?=\d)"#)
+
     static func shortenModelSlug(_ slug: String) -> String {
         let lower = slug.lowercased()
         let base: String
@@ -255,7 +257,7 @@ struct ModelSelectionRecord: Codable, Hashable, Sendable {
         }
         // Convert version dashes between digits (e.g. "opus-4-6" -> "opus-4.6") before spacing.
         var formatted = base
-        if let regex = try? NSRegularExpression(pattern: #"(?<=\d)-(?=\d)"#) {
+        if let regex = versionSeparator {
             let range = NSRange(formatted.startIndex..., in: formatted)
             formatted = regex.stringByReplacingMatches(in: formatted, range: range, withTemplate: ".")
         }
