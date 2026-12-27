@@ -481,7 +481,7 @@ struct ThreadDetailView: View {
     private func composerSection(_ thread: WatchThread) -> some View {
         let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
         let activeSelection = selectedModel ?? thread.shell.modelSelection
-        let activeModelName = activeSelection?.shortDisplayName ?? "Model"
+        let activeModelName = activeSelection?.composerLabel(in: store.models(for: thread.environmentId)) ?? "Model"
 
         return VStack(alignment: .leading, spacing: 6) {
             TextField("Reply…", text: $replyText)
@@ -546,7 +546,7 @@ struct ThreadDetailView: View {
                     )
                     Text(activeModelName)
                         .font(.caption2.weight(.semibold))
-                        .lineLimit(1)
+                        .lineLimit(3)
                     Spacer()
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 9, weight: .semibold))
@@ -627,50 +627,59 @@ struct ModelPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var isLoading = false
 
+    @State private var query = ""
+
     var body: some View {
         let models = store.models(for: environmentId)
-
+        let active = models.first { $0.matches(currentSelection) }
         NavigationStack {
             List {
-                if models.isEmpty && isLoading {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                } else if models.isEmpty {
-                    Text("No models found")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(models) { item in
-                        let isSelected = currentSelection?.model == item.slug
-                            && currentSelection?.resolvedInstanceId == item.instanceId
-                        Button {
-                            onSelect(item.selection)
-                            WKInterfaceDevice.current().play(.click)
-                            dismiss()
-                        } label: {
-                            HStack(spacing: 8) {
-                                ProviderModelIcon(
-                                    provider: item.driver,
-                                    modelSlug: item.slug,
-                                    size: 20
-                                )
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.shortName)
-                                        .font(.footnote.weight(.semibold))
-                                        .lineLimit(1)
-                                    Text(item.providerName)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                if let active, let effort = active.effort, let currentSelection {
+                    NavigationLink {
+                        levels(for: currentSelection, effort: effort)
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text("Thinking").font(.footnote.weight(.semibold))
+                            Text(effort.label(for: currentSelection))
+                                .font(.caption).foregroundStyle(T3Theme.primary)
+                        }
+                    }
+                    .accessibilityLabel("Thinking, \(effort.label(for: currentSelection))")
+                }
+                if models.isEmpty {
+                    if isLoading { ProgressView() } else { Text("No models found") }
+                } else if models.count > 8 {
+                    NavigationLink {
+                        List {
+                            ForEach(models.filter { item in
+                                query.isEmpty || [item.slug, item.displayName, item.providerName].contains {
+                                    $0.localizedCaseInsensitiveContains(query)
                                 }
-                                Spacer()
-                                if isSelected {
-                                    Image(systemName: "checkmark")
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(T3Theme.primary)
+                            }) { item in
+                                modelRow(item)
+                            }
+                        }
+                        .searchable(text: $query, prompt: "Find model")
+                        .navigationTitle("Models")
+                    } label: {
+                        Label("Find model", systemImage: "magnifyingglass")
+                    }
+                    let groups = Dictionary(grouping: models, by: \.instanceId)
+                    ForEach(groups.keys.sorted(), id: \.self) { id in
+                        if let items = groups[id], let first = items.first {
+                            NavigationLink {
+                                List(items) { modelRow($0) }.navigationTitle(first.providerName)
+                            } label: {
+                                HStack {
+                                    ProviderModelIcon(provider: first.driver, modelSlug: first.slug, size: 18)
+                                    Text(first.providerName)
+                                    if active?.instanceId == id { Image(systemName: "checkmark") }
                                 }
                             }
                         }
                     }
+                } else {
+                    ForEach(models) { modelRow($0) }
                 }
             }
             .navigationTitle("Model")
@@ -680,6 +689,83 @@ struct ModelPickerSheet: View {
                 isLoading = false
             }
         }
+    }
+
+    @ViewBuilder
+    private func modelRow(_ item: AvailableModel) -> some View {
+        let selected = item.matches(currentSelection)
+        let selection = selected ? currentSelection ?? item.selection : item.selection
+        let row = HStack(spacing: 6) {
+            ProviderModelIcon(provider: item.driver, modelSlug: item.slug, size: 18)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.shortName).font(.footnote.weight(.semibold))
+                Text(item.providerName).font(.caption2).foregroundStyle(.secondary)
+            }
+            if selected { Image(systemName: "checkmark").foregroundStyle(T3Theme.primary) }
+        }
+        if let effort = item.effort {
+            NavigationLink { levels(for: selection, effort: effort) } label: { row }
+        } else {
+            Button { choose(selection) } label: { row }
+        }
+    }
+
+    private func levels(for selection: ModelSelectionRecord, effort: ThinkingEffort) -> some View {
+        let value = selection.effortValue(effort)
+        return List {
+            Section(selection.shortDisplayName) {
+                Button {
+                    choose(selection.settingEffort(nil, for: effort))
+                } label: {
+                    HStack {
+                        Text(effort.defaultLabel)
+                        if value == nil { Image(systemName: "checkmark") }
+                    }
+                }
+                ForEach(effort.options) { level in
+                    Button {
+                        choose(selection.settingEffort(level.id, for: effort))
+                    } label: {
+                        HStack {
+                            Text(level.label)
+                            if value == level.id { Image(systemName: "checkmark") }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Thinking")
+    }
+
+    private func choose(_ selection: ModelSelectionRecord) {
+        onSelect(selection)
+        WKInterfaceDevice.current().play(.click)
+        dismiss()
+    }
+}
+
+private extension ThinkingEffort {
+    var defaultLabel: String {
+        let level = options.first { $0.id == currentValue } ?? options.first { $0.isDefault == true }
+        return level.map { "Default · " + $0.label } ?? "Default"
+    }
+
+    func label(for selection: ModelSelectionRecord) -> String {
+        guard let value = selection.effortValue(self) else { return defaultLabel }
+        return options.first { $0.id == value }?.label ?? value
+    }
+}
+
+extension ModelSelectionRecord {
+    func effortLabel(in models: [AvailableModel]) -> String? {
+        let effort = models.first { $0.matches(self) }?.effort
+        guard let value = effortValue(effort) else { return nil }
+        return effort?.label(for: self) ?? value.capitalized
+    }
+
+    func composerLabel(in models: [AvailableModel]) -> String {
+        guard let level = effortLabel(in: models) else { return shortDisplayName }
+        return shortDisplayName + " · " + level
     }
 }
 

@@ -3,6 +3,19 @@ import Foundation
 /// One launch includes the first message. Keep its IDs across retries in case
 /// T3 accepted the request but the phone lost the acknowledgement.
 struct ThreadLaunch: Sendable {
+    enum Workspace: String, CaseIterable, Sendable {
+        case current = "Current Branch"
+        case worktree = "New Worktree"
+
+        var strategy: [String: String] {
+            switch self {
+            case .current: return ["type": "root"]
+            case .worktree: return ["type": "worktree", "baseRef": "HEAD"]
+            }
+        }
+    }
+
+    let workspace: Workspace
     let environmentId: String
     let projectId: String
     let text: String
@@ -17,6 +30,7 @@ struct ThreadLaunch: Sendable {
         projectId: String,
         text: String,
         model: ModelSelectionRecord?,
+        workspace: Workspace = .current,
         retrying previous: ThreadLaunch? = nil
     ) throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -29,10 +43,12 @@ struct ThreadLaunch: Sendable {
             throw RPCError.serverFailure("Choose a model.")
         }
         if let previous, previous.environmentId == environmentId, previous.projectId == projectId,
-           previous.text == trimmed, previous.instanceId == instance, previous.model.model == model.model {
+           previous.text == trimmed, previous.instanceId == instance, previous.model.model == model.model,
+           previous.model.options == model.options, previous.workspace == workspace {
             self = previous
             return
         }
+        self.workspace = workspace
         self.environmentId = environmentId
         self.projectId = projectId
         self.text = trimmed
@@ -49,7 +65,7 @@ struct ThreadLaunch: Sendable {
     }
 
     /// Input to orchestration.launchThread, which creates the thread and its
-    /// initial run together. The server chooses the project's current branch.
+    /// initial run together.
     var payload: [String: Any] {
         [
             "commandId": commandId,
@@ -58,10 +74,10 @@ struct ThreadLaunch: Sendable {
             "projectId": projectId,
             "title": title,
             "generateTitle": true,
-            "modelSelection": ["instanceId": instanceId, "model": model.model],
+            "modelSelection": model.payload,
             "runtimeMode": "approval-required",
             "interactionMode": "default",
-            "workspaceStrategy": ["type": "root"],
+            "workspaceStrategy": workspace.strategy,
             "initialMessage": ["messageId": messageId, "text": text, "attachments": []] as [String: Any],
         ]
     }

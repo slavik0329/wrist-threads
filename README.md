@@ -14,9 +14,11 @@ This fork of [hezi/wrist-threads](https://github.com/hezi/wrist-threads) adds **
 
 1. Tap **New Thread** and pick a project. The inbox machine filter applies here too. **All** groups projects by machine. Pinned projects appear first, and projects with no threads are available.
 2. Tap **First message** to dictate or type. Review the text and tap the model to change it. The Watch suggests the project's model from the T3 snapshot, then the most recently used model in the project or on that machine. If there's no suggestion, tap **Model**.
-3. Tap the blue **↑ Send** button. T3 starts the thread in the project folder in **Supervised** mode and the Watch opens it. If sending fails, the draft stays open. Retry with the same text and model to reuse the request IDs.
+3. Tap **Thinking** at the top of the model picker to change the current model’s effort. When switching to a model that supports effort, choose a level or **Default**. Larger catalogs include **Find model** and provider lists. The same picker works for replies. The paired iPhone supplies supported levels from T3, so update both apps.
+4. Tap **Current Branch** to choose where the thread runs. **Current Branch** uses the project folder. **New Worktree** asks T3 to create a separate Git worktree from the current local commit (`HEAD`), excluding uncommitted changes. This requires a Git project with a commit.
+5. Tap the blue **↑ Send** button. T3 starts the thread in the project folder in **Supervised** mode and the Watch opens it. If sending fails, the draft stays open. Retry with the same text, model, effort and workspace to reuse the request IDs.
 
-The companion uses T3 Code's `orchestration.launchThread` RPC to send the first message and create its thread together. This flow uses the project's current checkout. It does not create a separate Git worktree.
+The companion uses T3 Code's `orchestration.launchThread` RPC to send the first message and create its thread together.
 
 ## Open WristThreads from your watch face
 

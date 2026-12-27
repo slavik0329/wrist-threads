@@ -46,3 +46,39 @@ final class WatchUITests: XCTestCase {
         snap("Thread")
     }
 }
+
+extension WatchUITests {
+    @MainActor
+    func testThinkingAndWorkspace() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["WRISTTHREADS_DEMO"] = "1"
+        app.launchEnvironment["WRISTTHREADS_SCREEN"] = "new"
+        app.launchEnvironment["WRISTTHREADS_LARGE_CATALOG"] = "1"
+        app.launch()
+        func button(_ label: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+        }
+        func tap(_ label: String) {
+            let item = button(label)
+            XCTAssertTrue(item.waitForExistence(timeout: 10), app.debugDescription)
+            if !item.isHittable { app.swipeUp() }
+            item.tap()
+        }
+        tap("api-server")
+        tap("Model,")
+        XCTAssertTrue(button("Find model").waitForExistence(timeout: 5))
+        tap("Thinking,")
+        app.swipeUp()
+        tap("High")
+        XCTAssertTrue(button("Model, Opus 4.6 · High").waitForExistence(timeout: 5), app.debugDescription)
+        tap("Workspace, Current Branch")
+        tap("New Worktree")
+        XCTAssertTrue(button("Workspace, New Worktree").waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(button("Model, Opus 4.6 · High").exists)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Workspace and effort"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+}

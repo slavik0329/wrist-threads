@@ -64,6 +64,8 @@ private struct NewThreadComposer: View {
 
     @State private var text = ""
     @State private var model: ModelSelectionRecord?
+    @State private var workspace = ThreadLaunch.Workspace.current
+    @State private var showWorkspace = false
     @State private var showModels = false
     @State private var isSending = false
     @State private var lastAttempt: ThreadLaunch?
@@ -99,19 +101,25 @@ private struct NewThreadComposer: View {
                     } label: {
                         HStack(spacing: 5) {
                             ProviderModelIcon(provider: model?.resolvedInstanceId, modelSlug: model?.model, size: 16)
-                            Text(model?.shortDisplayName ?? "Model")
-                                .font(.footnote.weight(.medium))
-                                .lineLimit(2)
-                                .minimumScaleFactor(0.85)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(model?.shortDisplayName ?? "Model")
+                                    .font(.footnote.weight(.medium))
+                                    .lineLimit(2)
+                                    .minimumScaleFactor(0.8)
+                                if let level = model?.effortLabel(in: store.models(for: environmentId)) {
+                                    Text(level).font(.caption2).foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
                             Spacer(minLength: 0)
-                            Image(systemName: "chevron.up.chevron.down").font(.caption2)
                         }
-                        .padding(.horizontal, 9)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
                         .frame(minHeight: 44)
                         .background(T3Theme.cardElevated, in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Model, \(model?.shortDisplayName ?? "Choose model")")
+                    .accessibilityLabel("Model, \(model?.composerLabel(in: store.models(for: environmentId)) ?? "Choose model")")
 
                     Button(action: start) {
                         Group {
@@ -136,7 +144,19 @@ private struct NewThreadComposer: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Text("Local · Supervised")
+                Button {
+                    showWorkspace = true
+                } label: {
+                    HStack {
+                        Image(systemName: workspace == .current ? "arrow.triangle.branch" : "folder.badge.plus")
+                        Text(workspace.rawValue).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption2)
+                    }
+                }
+                .accessibilityLabel("Workspace, " + workspace.rawValue)
+
+                Text("Supervised")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
@@ -150,6 +170,28 @@ private struct NewThreadComposer: View {
         .onAppear {
             if model == nil {
                 model = store.suggestedModel(for: project, environmentId: environmentId)
+            }
+        }
+        .sheet(isPresented: $showWorkspace) {
+            NavigationStack {
+                List {
+                    ForEach(ThreadLaunch.Workspace.allCases, id: \.self) { choice in
+                        Button {
+                            workspace = choice
+                            showWorkspace = false
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack {
+                                    Text(choice.rawValue).font(.footnote.bold())
+                                    if choice == workspace { Image(systemName: "checkmark") }
+                                }
+                                Text(choice == .current ? "Use the project folder." : "Start from the current commit in a separate folder.")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("Workspace")
             }
         }
         .sheet(isPresented: $showModels) {
@@ -168,7 +210,7 @@ private struct NewThreadComposer: View {
             do {
                 let launch = try ThreadLaunch(
                     environmentId: environmentId, projectId: project.id,
-                    text: text, model: model, retrying: lastAttempt
+                    text: text, model: model, workspace: workspace, retrying: lastAttempt
                 )
                 lastAttempt = launch
                 let id = try await store.startThread(launch)
