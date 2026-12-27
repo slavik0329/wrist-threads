@@ -12,7 +12,7 @@ struct ThreadDetailView: View {
     @State private var showModelPicker = false
     @State private var showActionsSheet = false
     @State private var expandedMessageIds: Set<String> = []
-    @State private var replyText = ""
+    @State private var reply = ReplyDraft()
     @State private var selectedModel: ModelSelectionRecord?
     @State private var loadError: String?
     @State private var errorMessage: String?
@@ -32,9 +32,17 @@ struct ThreadDetailView: View {
 
                         messageSection(thread)
 
-                        if let req = detail?.pendingRequest {
-                            inlineRequestCard(thread: thread, req: req)
-                                .id("pending-card")
+                        if detail?.pendingRequest != nil || detail?.hasUnresolvedRequest == true || thread.shell.needsAttention {
+                            PendingRequestView(
+                                store: store, thread: thread, request: detail?.pendingRequest,
+                                isBusy: $isBusy, refresh: reloadDetail,
+                                scrollToQuestion: { proxy.scrollTo("pending-card", anchor: .top) }
+                            )
+                            .id(detail?.pendingRequest?.requestId)
+                            .disabled(isLoading)
+                            .padding(8)
+                            .background(T3Theme.card, in: RoundedRectangle(cornerRadius: 14))
+                            .id("pending-card")
                         }
 
                         if thread.shell.isRunning {
@@ -158,8 +166,10 @@ struct ThreadDetailView: View {
                 )
             }
         }
-        .task(id: threadId) {
+        .task(id: thread?.shell.pendingRuntimeRequest?.id) {
             await reloadDetail()
+        }
+        .task(id: threadId) {
             if let thread {
                 await store.loadModels(for: thread.environmentId)
             }
@@ -317,7 +327,7 @@ struct ThreadDetailView: View {
     }
 
     private func scrollToInitialTarget(proxy: ScrollViewProxy) {
-        if detail?.pendingRequest != nil {
+        if detail?.pendingRequest != nil || detail?.hasUnresolvedRequest == true || thread?.shell.needsAttention == true {
             proxy.scrollTo("pending-card", anchor: .top)
         } else if let msgs = detail?.latestMessages, msgs.count > 1 {
             proxy.scrollTo("latest-msg", anchor: .top)
@@ -397,94 +407,15 @@ struct ThreadDetailView: View {
         )
     }
 
-    // MARK: - Inline Pending Approval / Question Card (T3 iOS PendingApprovalCard style)
-
-    @ViewBuilder
-    private func inlineRequestCard(thread: WatchThread, req: ResolvedPendingRequest) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 4) {
-                Image(systemName: req.isApproval ? "exclamationmark.shield.fill" : "questionmark.bubble.fill")
-                    .font(.caption2)
-                    .foregroundStyle(req.isApproval ? T3Theme.approval : T3Theme.input)
-                Text(req.isApproval ? "APPROVAL NEEDED" : "INPUT NEEDED")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(T3Theme.secondary)
-            }
-
-            switch req.kind {
-            case .approval(let prompt, _, let options):
-                Text(prompt)
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(T3Theme.foreground)
-                    .lineLimit(4)
-                    .padding(6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(T3Theme.screen, in: RoundedRectangle(cornerRadius: 8))
-
-                HStack(spacing: 6) {
-                    let allow = options.first(where: { $0.decision == "accept" })
-                    let deny = options.first(where: { $0.decision == "decline" || $0.decision == "cancel" })
-                    Button(allow?.label ?? "Allow") {
-                        runAction {
-                            try await store.respondApproval(thread, requestId: req.requestId, decision: allow?.decision ?? "accept")
-                            await reloadDetail()
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(T3Theme.primary)
-                    .disabled(isBusy)
-
-                    Button(deny?.label ?? "Decline") {
-                        runAction {
-                            try await store.respondApproval(thread, requestId: req.requestId, decision: deny?.decision ?? "decline")
-                            await reloadDetail()
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(T3Theme.danger)
-                    .disabled(isBusy)
-                }
-
-            case .userInput(let questions):
-                if let q = questions.first {
-                    Text(q.question)
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(T3Theme.foreground)
-                    ForEach(q.options, id: \.label) { opt in
-                        Button(opt.label) {
-                            let val = opt.value ?? opt.label
-                            runAction {
-                                try await store.respondUserInput(thread, requestId: req.requestId, answers: [q.id: val])
-                                await reloadDetail()
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(T3Theme.primary)
-                        .disabled(isBusy)
-                    }
-                }
-            }
-        }
-        .padding(8)
-        .background(
-            RoundedRectangle(cornerRadius: 14)
-                .fill(T3Theme.card)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14)
-                        .stroke(T3Theme.border, lineWidth: 1)
-                )
-        )
-    }
-
     // MARK: - Bottom T3 Composer (Reply box + Dictate + Send/Stop + Model picker)
 
     private func composerSection(_ thread: WatchThread) -> some View {
-        let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let activeSelection = selectedModel ?? thread.shell.modelSelection
         let activeModelName = activeSelection?.composerLabel(in: store.models(for: thread.environmentId)) ?? "Model"
 
         return VStack(alignment: .leading, spacing: 6) {
-            TextField("Reply…", text: $replyText)
+            TextField("Reply…", text: $reply.text)
                 .onSubmit {
                     sendDraft(thread)
                 }
@@ -497,7 +428,7 @@ struct ThreadDetailView: View {
                 } onSubmit: { dictated in
                     let clean = dictated.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !clean.isEmpty else { return }
-                    replyText = clean
+                    reply.text = clean
                     sendDraft(thread)
                 }
                 .buttonStyle(.bordered)
@@ -573,26 +504,32 @@ struct ThreadDetailView: View {
     // MARK: - Helpers
 
     private func sendDraft(_ thread: WatchThread) {
-        let message = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !message.isEmpty else { return }
+        guard !isBusy, let message = reply.beginSend() else { return }
         let modelToUse = selectedModel
-        replyText = ""
         runAction {
-            try await store.sendMessage(thread, text: message, modelSelection: modelToUse)
-            await reloadDetail()
+            do {
+                try await store.sendMessage(thread, text: message, modelSelection: modelToUse)
+                reply.finishSend(accepted: true)
+                await reloadDetail()
+            } catch {
+                reply.finishSend(accepted: false)
+                throw error
+            }
         }
     }
 
     private func reloadDetail() async {
         guard let thread else { return }
-        if let cached = store.cachedDetail(for: thread.id) {
-            detail = cached
+        if detail == nil, let cached = store.cachedDetail(for: thread.id) {
+            // Cached messages can render immediately. Wait for fresh decisions.
+            detail = LoadedThreadDetail(latestMessages: cached.latestMessages, pendingRequest: nil, activeWork: cached.activeWork)
         }
         isLoading = true
         loadError = nil
         defer { isLoading = false }
         do {
-            detail = try await store.loadThreadDetail(for: thread)
+            let fresh = try await store.loadThreadDetail(for: thread)
+            if !Task.isCancelled { detail = fresh }
         } catch {
             if detail == nil {
                 loadError = error.localizedDescription
@@ -601,6 +538,7 @@ struct ThreadDetailView: View {
     }
 
     private func runAction(_ work: @escaping () async throws -> Void) {
+        guard !isBusy else { return }
         isBusy = true
         errorMessage = nil
         Task {
@@ -824,12 +762,5 @@ private struct ThreadActionsSheet: View {
             }
             .navigationTitle("Actions")
         }
-    }
-}
-
-private extension ResolvedPendingRequest {
-    var isApproval: Bool {
-        if case .approval = kind { return true }
-        return false
     }
 }

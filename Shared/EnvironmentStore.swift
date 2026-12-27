@@ -483,7 +483,11 @@ final class EnvironmentStore {
 
     func loadThreadDetail(for thread: WatchThread) async throws -> LoadedThreadDetail {
         if isDemo {
-            return DemoData.detail(for: thread.threadId)
+            let detail = DemoData.detail(for: thread.threadId)
+            if detail.pendingRequest != nil, self.thread(for: thread.id)?.shell.needsAttention == false {
+                return LoadedThreadDetail(latestMessages: detail.latestMessages, pendingRequest: nil)
+            }
+            return detail
         }
         guard let env = environments.first(where: { $0.id == thread.environmentId }) else {
             throw RPCError.notConnected
@@ -658,6 +662,9 @@ final class EnvironmentStore {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if isDemo {
+            if ProcessInfo.processInfo.environment["WRISTTHREADS_REPLY_FAILURE"] == "1" {
+                throw RPCError.serverFailure("Phone unavailable")
+            }
             mutateDemoThread(thread) { old in
                 old.clearingPendingRequest(newStatus: "running")
             }

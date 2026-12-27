@@ -229,7 +229,7 @@ enum DemoData {
                         prompt: "caddy reload --config /etc/Caddyfile",
                         reason: "Reload reverse proxy configuration.",
                         options: [
-                            ApprovalOptionRecord(decision: "accept", label: "Allow", warning: nil),
+                            ApprovalOptionRecord(decision: "accept", label: "Allow", warning: "Changes live traffic."),
                             ApprovalOptionRecord(decision: "decline", label: "Decline", warning: nil),
                         ]
                     )
@@ -259,6 +259,14 @@ enum DemoData {
                             ],
                             multiSelect: false,
                             allowCustomAnswer: false
+                        ),
+                        UserInputQuestionRecord(
+                            id: "q-2", header: "Checks", question: "Which checks?",
+                            options: [
+                                UserInputOptionRecord(label: "Schema", description: nil, value: "schema"),
+                                UserInputOptionRecord(label: "Data", description: nil, value: "data")
+                            ],
+                            multiSelect: true, allowCustomAnswer: true
                         ),
                     ])
                 )

@@ -263,60 +263,37 @@ actor T3Client {
             !msg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         let messages = visibleMessages.suffix(6)
-        let pendingIds = Set(
-            (projection.runtimeRequests ?? [])
-                .filter { $0.status == "pending" }
-                .map(\.id)
-        )
-
+        let requests = projection.runtimeRequests
+        let pending = requests?.filter { $0.status == "pending" } ?? []
         var resolved: ResolvedPendingRequest?
         let rawTurnItems = projection.turnItems ?? []
         let visibleItems = (projection.visibleTurnItems ?? []).map(\.item)
         let items = rawTurnItems.isEmpty ? visibleItems : (rawTurnItems + visibleItems)
         for item in items.reversed() {
-            guard let reqId = item.requestId else { continue }
-            let isPendingItem = pendingIds.contains(reqId) || item.status == "pending" || item.status == "waiting"
-            guard isPendingItem else { continue }
+            guard let reqId = item.requestId, !reqId.isEmpty else { continue }
+            let runtime = pending.first { $0.id == reqId }
+            // When present, the runtime list takes precedence over stale turn items.
+            if requests != nil {
+                guard runtime != nil else { continue }
+            } else if item.status != "pending" && item.status != "waiting" {
+                continue
+            }
 
             if item.type == "approval_request" {
-                let promptText = [item.prompt, item.title, item.reason]
-                    .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .first(where: { !$0.isEmpty }) ?? "Approve action?"
-                let defaultOptions = [
-                    ApprovalOptionRecord(decision: "accept", label: "Allow", warning: nil),
-                    ApprovalOptionRecord(decision: "decline", label: "Deny", warning: nil),
-                ]
+                guard runtime?.kind != "user_input", item.requestKind != "user_input",
+                      let prompt = item.prompt, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      let options = item.options, !options.isEmpty,
+                      options.allSatisfy({ !$0.decision.isEmpty && !$0.label.isEmpty }) else { continue }
                 resolved = ResolvedPendingRequest(
-                    requestId: reqId,
-                    kind: .approval(
-                        prompt: promptText,
-                        reason: item.reason,
-                        options: (item.options?.isEmpty == false) ? item.options! : defaultOptions
-                    )
+                    requestId: reqId, kind: .approval(prompt: prompt, reason: item.reason, options: options)
                 )
                 break
-            } else if item.type == "user_input_request", let questions = item.questions, !questions.isEmpty {
-                resolved = ResolvedPendingRequest(
-                    requestId: reqId,
-                    kind: .userInput(questions: questions)
-                )
+            } else if item.type == "user_input_request", let questions = item.questions, !questions.isEmpty,
+                      Set(questions.map(\.id)).count == questions.count,
+                      questions.allSatisfy({ !$0.id.isEmpty && !$0.question.isEmpty }) {
+                resolved = ResolvedPendingRequest(requestId: reqId, kind: .userInput(questions: questions))
                 break
             }
-        }
-
-        // Fallback if runtimeRequests has a pending request without a matching turnItem yet
-        if resolved == nil, let pending = (projection.runtimeRequests ?? []).last(where: { $0.status == "pending" }) {
-            resolved = ResolvedPendingRequest(
-                requestId: pending.id,
-                kind: .approval(
-                    prompt: "Pending \(pending.kind) request",
-                    reason: nil,
-                    options: [
-                        ApprovalOptionRecord(decision: "accept", label: "Allow", warning: nil),
-                        ApprovalOptionRecord(decision: "decline", label: "Deny", warning: nil),
-                    ]
-                )
-            )
         }
 
         let activeWork = extractActiveWork(from: items)
@@ -324,6 +301,7 @@ actor T3Client {
         return LoadedThreadDetail(
             latestMessages: Array(messages),
             pendingRequest: resolved,
+            hasUnresolvedRequest: resolved == nil && !pending.isEmpty,
             activeWork: activeWork
         )
     }

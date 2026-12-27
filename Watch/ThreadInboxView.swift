@@ -32,6 +32,10 @@ struct ThreadInboxView: View {
                     showNewThread = true
                 case "deck":
                     deckStartThreadId = store.needsYouThreads.first?.id
+                case "questions":
+                    if let first = store.needsYouThreads.first(where: { $0.shell.pendingRuntimeRequest?.isQuestion == true }) {
+                        path = NavigationPath([first.id])
+                    }
                 case "detail":
                     if let first = store.readyThreads.first {
                         path = NavigationPath([first.id])

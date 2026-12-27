@@ -584,6 +584,10 @@ actor T3CommandRelay {
             } catch {
                 await existing.close()
                 sessions.removeValue(forKey: environmentId)
+                // A lost acknowledgement does not mean the reply failed to arrive.
+                if (payload as? [String: Any])?["type"] as? String == "message.dispatch" {
+                    guard case RPCError.notConnected = error else { throw error }
+                }
             }
         }
 

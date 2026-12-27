@@ -649,6 +649,7 @@ struct UserInputQuestionRecord: Codable, Identifiable, Hashable, Sendable {
     let options: [UserInputOptionRecord]
     let multiSelect: Bool?
     let allowCustomAnswer: Bool?
+    var minSelections: Int? = nil
 }
 
 struct TurnItemRecord: Decodable, Identifiable, Sendable {
@@ -793,15 +794,18 @@ struct ResolvedPendingRequest: Equatable, Sendable {
 struct LoadedThreadDetail: Sendable {
     let latestMessages: [ConversationMessageRecord]
     let pendingRequest: ResolvedPendingRequest?
+    let hasUnresolvedRequest: Bool
     let activeWork: ActiveWorkSummary?
 
     init(
         latestMessages: [ConversationMessageRecord],
         pendingRequest: ResolvedPendingRequest?,
+        hasUnresolvedRequest: Bool = false,
         activeWork: ActiveWorkSummary? = nil
     ) {
         self.latestMessages = latestMessages
         self.pendingRequest = pendingRequest
+        self.hasUnresolvedRequest = hasUnresolvedRequest
         self.activeWork = activeWork
     }
 }

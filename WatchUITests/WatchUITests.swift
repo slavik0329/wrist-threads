@@ -105,3 +105,72 @@ extension WatchUITests {
         add(screenshot)
     }
 }
+
+extension WatchUITests {
+    @MainActor
+    private func demo(_ screen: String) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["WRISTTHREADS_DEMO"] = "1"
+        app.launchEnvironment["WRISTTHREADS_SCREEN"] = screen
+        app.launchEnvironment["WRISTTHREADS_REPLY_FAILURE"] = "1"
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    private func reveal(_ item: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<4 where !item.exists || !item.isHittable { app.swipeUp() }
+        XCTAssertTrue(item.waitForExistence(timeout: 3), app.debugDescription)
+    }
+
+    @MainActor
+    func testApprovalDetails() {
+        let app = demo("deck")
+        XCTAssertTrue(app.staticTexts["caddy reload --config /etc/Caddyfile"].waitForExistence(timeout: 10), app.debugDescription)
+        reveal(app.staticTexts["Reload reverse proxy configuration."], in: app)
+        reveal(app.staticTexts["Changes live traffic."], in: app)
+        reveal(app.buttons["Allow"], in: app)
+        XCTAssertTrue(app.buttons["Decline"].exists)
+    }
+
+    @MainActor
+    func testGroupedQuestions() {
+        let app = demo("questions")
+        XCTAssertTrue(app.staticTexts["Run migration now?"].waitForExistence(timeout: 10), app.debugDescription)
+        func tap(_ name: String) {
+            let item = app.buttons[name]
+            XCTAssertTrue(item.waitForExistence(timeout: 5), app.debugDescription)
+            item.tap()
+        }
+        tap("Dry run first")
+        tap("Next question")
+        XCTAssertTrue(app.staticTexts["Which checks?"].waitForExistence(timeout: 5))
+        tap("Schema")
+        tap("Data")
+        tap("Previous question")
+        XCTAssertTrue(app.buttons["Dry run first"].isSelected)
+        tap("Next question")
+        XCTAssertTrue(app.buttons["Schema"].isSelected)
+        XCTAssertTrue(app.buttons["Data"].isSelected)
+        tap("Send answers")
+        XCTAssertTrue(app.staticTexts["Which checks?"].waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testFailedReplyRetainsDraft() {
+        let app = demo("composer")
+        let field = app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 6))
+        app.typeText("Try again")
+        app.buttons["Done"].tap()
+        if !app.staticTexts["Phone unavailable"].waitForExistence(timeout: 2) {
+            app.buttons["Send"].tap()
+        }
+        XCTAssertTrue(app.staticTexts["Phone unavailable"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(field.value as? String, "Try again")
+        XCTAssertTrue(app.buttons["Send"].isEnabled)
+    }
+}

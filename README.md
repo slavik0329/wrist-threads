@@ -35,7 +35,8 @@ The Watch app updates the counts while it's open. The complication shares only t
 ## What it does
 
 - **Thread inbox on your wrist:** Grouped into **Needs you**, **Working** (with a live ticking timer), **Active**, **Snoozed**, and **Settled**, with colored project monogram/emoji badges and multi-machine filter chips.
-- **One-tap approvals and questions:** Tap any **Needs you** row to open a vertical-paging deck for command approvals (`Allow` / `Decline`) and multi-choice or dictated questions.
+- **Approvals and questions** — Open a **Needs you** row or respond in the thread. Expand long requests to see the full command before deciding. If details or decisions are missing, tap **Refresh**. For grouped questions, use **Next** and **Back** to review your choices, then **Send** once for the whole group.
+- **Reply drafts** — A failed send keeps your text editable while the thread stays open. If delivery timed out, check the conversation before sending again.
 - **Full thread view:** Renders Markdown (headings, bold, italic, lists, inline code, fenced code blocks), shows live thinking summaries and human-readable tool activity (e.g. `Waiting for a thread`, `Editing ThreadDetailView.swift`), and refreshes automatically while a run is active.
 - **Reply, dictate, switch models, or stop:** Reply via dictation, scribble, or Watch keyboard; switch models using a picker with official provider logos (Claude, Codex/OpenAI, Antigravity, Gemini, Cursor, Grok, OpenCode, Kiro, OpenRouter); or stop a running agent with one tap.
 - **Long-press & swipe actions:** Long press any thread row (or swipe trailing) to **Settle**, **Reopen**, **Snooze** (`15m`, `1h`, `9am`), **Wake**, or **Stop run**.
@@ -143,7 +144,7 @@ WristThreads accepts all standard T3 Code pairing formats:
 You can preview the full UI in the Xcode Simulator without connecting to a live server by setting the environment variable `WRISTTHREADS_DEMO=1`:
 
 - `WRISTTHREADS_DEMO=1` opens the Watch inbox or iPhone companion with sample environments and threads.
-- Optional `WRISTTHREADS_SCREEN` values for Watch simulator testing: `new` (project picker), `deck`, `running`, `composer`, `models`, `context`, `detail`.
+- Optional `WRISTTHREADS_SCREEN` values for Watch simulator testing: `new` (project picker), `deck`, `questions`, `running`, `composer`, `models`, `context`, `detail`.
 
 Run the unit test suite:
 
@@ -155,7 +156,7 @@ xcodebuild test \
   CODE_SIGNING_ALLOWED=NO
 ```
 
-To test the complete Watch flow in demo mode, select the **WristThreadsWatch** scheme, choose a watchOS simulator, and press **Cmd + U**. The UI test picks a project, changes models, enters a prompt, sends it, and checks that the new thread opens. It makes no live T3 requests.
+To test the complete Watch flow in demo mode, select the **WristThreadsWatch** scheme, choose a watchOS simulator, and press **Cmd + U**. The UI tests cover new threads, thinking effort, workspace choice, settling, approvals, grouped questions and failed replies. They make no live T3 requests.
 
 ## Troubleshooting
 
