@@ -59,7 +59,7 @@ struct ThreadLaunch: Sendable {
             "title": title,
             "generateTitle": true,
             "modelSelection": ["instanceId": instanceId, "model": model.model],
-            "runtimeMode": "approval-required",
+            "runtimeMode": "full-access",
             "interactionMode": "default",
             "workspaceStrategy": ["type": "root"],
             "initialMessage": ["messageId": messageId, "text": text, "attachments": []] as [String: Any],

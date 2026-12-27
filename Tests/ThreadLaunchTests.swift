@@ -16,7 +16,7 @@ final class ThreadLaunchTests: XCTestCase {
         XCTAssertEqual(payload["title"] as? String, "Fix sync please 🕰️")
         XCTAssertEqual(payload["generateTitle"] as? Bool, true)
         XCTAssertEqual(payload["creationSource"] as? String, "mobile")
-        XCTAssertEqual(payload["runtimeMode"] as? String, "approval-required")
+        XCTAssertEqual(payload["runtimeMode"] as? String, "full-access")
         XCTAssertEqual(payload["interactionMode"] as? String, "default")
         XCTAssertEqual(payload["workspaceStrategy"] as? [String: String], ["type": "root"])
         XCTAssertEqual(payload["modelSelection"] as? [String: String], ["instanceId": "codex-personal", "model": "gpt-5.4"])

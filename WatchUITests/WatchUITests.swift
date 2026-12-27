@@ -58,6 +58,7 @@ final class WatchUITests: XCTestCase {
         app.buttons["Done"].tap()
         let send = app.buttons["Send"]
         XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Local · Full Access"].exists)
         snap("Ready")
         XCTAssertTrue(send.isEnabled)
         XCTAssertTrue(send.isHittable)

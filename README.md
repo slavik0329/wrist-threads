@@ -14,7 +14,7 @@ This fork of [hezi/wrist-threads](https://github.com/hezi/wrist-threads) adds **
 
 1. Tap **New Thread** and pick a project. The inbox machine filter applies here too. **All** groups projects by machine. Pinned projects appear first, and projects with no threads are available.
 2. Tap **First message** to dictate or type. Review the text and tap the model to change it. The Watch suggests the project's model from the T3 snapshot, then the most recently used model in the project or on that machine. If there's no suggestion, tap **Model**.
-3. Tap the blue **↑ Send** button. T3 starts the thread in the project folder in **Supervised** mode and the Watch opens it. If sending fails, the draft stays open. Retry with the same text and model to reuse the request IDs.
+3. Tap the blue **↑ Send** button. New threads request **Full Access** in the project folder, so the agent can edit files and run commands without waiting for approval. The Watch opens the new thread. If sending fails, the draft stays open. Retry with the same text and model to reuse the request IDs.
 
 The companion uses T3 Code's `orchestration.launchThread` RPC to send the first message and create its thread together. This flow uses the project's current checkout. It does not create a separate Git worktree.
 

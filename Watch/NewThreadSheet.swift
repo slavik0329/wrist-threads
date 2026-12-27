@@ -136,7 +136,7 @@ private struct NewThreadComposer: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Text("Local · Supervised")
+                Text("Local · Full Access")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
