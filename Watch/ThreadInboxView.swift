@@ -38,7 +38,7 @@ struct ThreadInboxView: View {
                     if let first = store.needsYouThreads.first(where: { $0.shell.pendingRuntimeRequest?.isQuestion == true }) {
                         path = NavigationPath([first.id])
                     }
-                case "detail", "images", "image-offline":
+                case "detail", "images", "image-offline", "history":
                     if let first = store.readyThreads.first {
                         path = NavigationPath([first.id])
                     }

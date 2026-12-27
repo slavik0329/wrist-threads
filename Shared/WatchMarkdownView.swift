@@ -99,20 +99,20 @@ struct WatchMarkdownView<Preview: View>: View {
     var body: some View {
         let content = MessageContent(markdown, attachments: attachments, isExpanded: isExpanded)
         if content.images.isEmpty {
-            // Preserve the single tap target and readable text children for ordinary replies.
-            Button(action: onToggle) {
-                LazyVStack(alignment: .leading, spacing: 5) {
-                    ForEach(Array(content.parts.enumerated()), id: \.offset) { _, part in
-                        if case .text(let block, let attributed) = part {
-                            blockView(block, attributed: attributed)
-                        }
+            // Keep individual paragraphs readable when SwiftUI groups a button label.
+            blocks(count: content.parts.count) {
+                ForEach(Array(content.parts.enumerated()), id: \.offset) { _, part in
+                    if case .text(let block, let attributed) = part {
+                        blockView(block, attributed: attributed)
+                            .accessibilityAction(named: Text(isExpanded ? "Collapse message" : "Expand message"), onToggle)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onToggle)
         } else {
-            LazyVStack(alignment: .leading, spacing: 5) {
+            blocks(count: content.parts.count) {
                 ForEach(Array(content.parts.enumerated()), id: \.offset) { _, part in
                     switch part {
                     case .text(let block, let attributed):
@@ -128,6 +128,17 @@ struct WatchMarkdownView<Preview: View>: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    // Offscreen lazy stacks estimate their height again during refreshes. Measure
+    // short messages up front so those estimates cannot move controls below them.
+    @ViewBuilder
+    private func blocks<Content: View>(count: Int, @ViewBuilder content: () -> Content) -> some View {
+        if count <= 16 {
+            VStack(alignment: .leading, spacing: 5, content: content)
+        } else {
+            LazyVStack(alignment: .leading, spacing: 5, content: content)
         }
     }
 

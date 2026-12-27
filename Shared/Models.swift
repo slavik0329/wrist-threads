@@ -626,6 +626,8 @@ struct WatchThread: Identifiable, Hashable, Sendable {
 struct ThreadDetailSnapshotResponse: Decodable, Sendable {
     let snapshotSequence: Int
     let projection: ThreadProjection
+    let historyCursor: String?
+    let hasMoreHistory: Bool?
 }
 
 struct ProjectedTurnItemRecord: Decodable, Sendable {
@@ -847,6 +849,7 @@ struct ResolvedPendingRequest: Equatable, Sendable {
 
 struct LoadedThreadDetail: Sendable {
     let latestMessages: [ConversationMessageRecord]
+    let historyCursor: String?
     let toolImages: [ThreadImage]
     let queuedReplies: [QueuedReply]
     let pendingRequest: ResolvedPendingRequest?
@@ -855,6 +858,7 @@ struct LoadedThreadDetail: Sendable {
 
     init(
         latestMessages: [ConversationMessageRecord],
+        historyCursor: String? = nil,
         toolImages: [ThreadImage] = [],
         queuedReplies: [QueuedReply] = [],
         pendingRequest: ResolvedPendingRequest?,
@@ -862,6 +866,7 @@ struct LoadedThreadDetail: Sendable {
         activeWork: ActiveWorkSummary? = nil
     ) {
         self.latestMessages = latestMessages
+        self.historyCursor = historyCursor
         self.toolImages = toolImages
         self.queuedReplies = queuedReplies
         self.pendingRequest = pendingRequest

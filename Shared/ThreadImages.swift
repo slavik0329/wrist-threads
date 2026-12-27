@@ -91,9 +91,15 @@ extension ConversationMessageRecord {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
-        id = try c.decode(String.self, forKey: .id)
+        try self.init(from: decoder, id: c.decode(String.self, forKey: .id), role: c.decode(String.self, forKey: .role))
+    }
+
+    // History turn items carry messageId and type instead of the snapshot's id and role.
+    init(from decoder: Decoder, id: String, role: String) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        self.id = id
+        self.role = role
         createdBy = try c.decodeIfPresent(String.self, forKey: .createdBy)
-        role = try c.decode(String.self, forKey: .role)
         text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
         updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)

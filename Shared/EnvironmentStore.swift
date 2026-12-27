@@ -641,7 +641,8 @@ final class EnvironmentStore {
             }
             let detail = DemoData.detail(for: thread.threadId)
             return LoadedThreadDetail(
-                latestMessages: detail.latestMessages, toolImages: detail.toolImages, queuedReplies: demoQueue[thread.id] ?? [],
+                latestMessages: detail.latestMessages, historyCursor: detail.historyCursor,
+                toolImages: detail.toolImages, queuedReplies: demoQueue[thread.id] ?? [],
                 pendingRequest: thread.shell.needsAttention ? detail.pendingRequest : nil, activeWork: detail.activeWork
             )
         }
@@ -650,8 +651,24 @@ final class EnvironmentStore {
         }
         let detail = try await client.fetchThreadDetail(for: env, threadId: thread.threadId)
         try Task.checkCancellation()
-        detailCache[thread.id] = detail
+        // Keep only a small preview between visits. Decisions and the history
+        // cursor must come from the fresh snapshot when the thread reopens.
+        detailCache[thread.id] = LoadedThreadDetail(
+            latestMessages: Array(detail.latestMessages.suffix(ThreadHistory.batchSize)),
+            pendingRequest: nil, activeWork: detail.activeWork
+        )
         return detail
+    }
+
+    func loadThreadHistory(for thread: WatchThread, cursor: String) async throws -> ThreadHistoryPage {
+        if isDemo {
+            try await Task.sleep(for: .milliseconds(300))
+            return DemoData.history(cursor: cursor)
+        }
+        guard let env = environments.first(where: { $0.id == thread.environmentId }) else {
+            throw RPCError.notConnected
+        }
+        return try await client.fetchThreadHistory(for: env, threadId: thread.threadId, cursor: cursor)
     }
 
     func cachedDetail(for threadId: String) -> LoadedThreadDetail? {

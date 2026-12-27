@@ -22,6 +22,12 @@ struct ThreadDetailView: View {
     @State private var loadError: String?
     @State private var errorMessage: String?
     @State private var didInitialScroll = false
+    @State private var position = ScrollPosition()
+    @State private var scrolledManually = false
+    @State private var history = ThreadHistory()
+    @State private var loadingHistory = false
+    @State private var historyFailed = false
+    @State private var preserveAfterPrepend = false
 
     private var thread: WatchThread? {
         store.thread(for: threadId)
@@ -38,10 +44,18 @@ struct ThreadDetailView: View {
             ScrollView {
                 if let thread {
                     VStack(alignment: .leading, spacing: 10) {
-                        header(thread)
-                            .id("thread-top")
-
-                        messageSection(thread)
+                        VStack(alignment: .leading, spacing: 10) {
+                            header(thread)
+                                .id("thread-top")
+                            messageSection(thread)
+                        }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { old, new in
+                            // Keep the current row still when prepending history, or when
+                            // messages change entirely above the question or composer.
+                            guard old.height != new.height, preserveAfterPrepend || old.maxY < 0 else { return }
+                            preserveAfterPrepend = false
+                            position.scrollTo(y: max(0, new.height - old.maxY))
+                        }
 
                         if detail?.pendingRequest != nil || detail?.hasUnresolvedRequest == true || thread.shell.needsAttention {
                             PendingRequestView(
@@ -50,7 +64,7 @@ struct ThreadDetailView: View {
                                 scrollToQuestion: { proxy.scrollTo("pending-card", anchor: .top) }
                             )
                             .id(detail?.pendingRequest?.requestId)
-                            .disabled(isLoading)
+                            .disabled(isLoading && detail?.pendingRequest?.requestId != thread.shell.pendingRuntimeRequest?.id)
                             .padding(8)
                             .background(T3Theme.card, in: RoundedRectangle(cornerRadius: 14))
                             .id("pending-card")
@@ -95,6 +109,19 @@ struct ThreadDetailView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            .scrollPosition($position)
+            .onScrollPhaseChange { _, phase, context in
+                if phase == .interacting {
+                    scrolledManually = true
+                    didInitialScroll = true
+                } else if phase == .idle, scrolledManually, context.geometry.visibleRect.minY < context.geometry.containerSize.height * 0.65,
+                          history.hasOlder, !historyFailed {
+                    loadingHistory = true
+                }
+            }
+            .task(id: loadingHistory) {
+                if loadingHistory { await loadOlderMessages() }
+            }
             .onChange(of: detail?.latestMessages.last?.id) { _, lastId in
                 guard !didInitialScroll, lastId != nil else { return }
                 didInitialScroll = true
@@ -104,8 +131,8 @@ struct ThreadDetailView: View {
             }
             .onChange(of: completedReply) { _, last in
                 // Removing the work card can leave only the composer in view.
-                guard last != nil, reply.text.isEmpty, thread?.shell.needsAttention == false else { return }
-                DispatchQueue.main.async { proxy.scrollTo("latest-msg", anchor: .top) }
+                guard let last, !scrolledManually, reply.text.isEmpty, thread?.shell.needsAttention == false else { return }
+                DispatchQueue.main.async { proxy.scrollTo(last.id, anchor: .top) }
             }
             .onAppear {
                 store.recordVisit(threadId: threadId)
@@ -302,11 +329,30 @@ struct ThreadDetailView: View {
 
     @ViewBuilder
     private func messageSection(_ thread: WatchThread) -> some View {
-        let messages = Array((detail?.latestMessages ?? []).suffix(6))
+        if history.hasOlder {
+            Button {
+                scrolledManually = true
+                loadingHistory = true
+            } label: {
+                Group {
+                    if loadingHistory {
+                        ProgressView().accessibilityLabel("Loading earlier messages")
+                    } else {
+                        Text(historyFailed ? "Retry history" : "Earlier messages")
+                            .font(.caption.weight(.medium))
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 32)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(loadingHistory)
+        }
+        let messages = history.visible
         if !messages.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(messages.enumerated()), id: \.element.id) { index, msg in
-                    let isLast = (index == messages.count - 1)
+                ForEach(messages) { msg in
+                    let isLast = msg.id == messages.last?.id
                     messageRow(
                         thread: thread,
                         id: msg.id,
@@ -315,7 +361,7 @@ struct ThreadDetailView: View {
                         rawText: msg.text,
                         defaultExpanded: isLast
                     )
-                    .id(isLast ? "latest-msg" : msg.id)
+                    .id(msg.id)
                 }
             }
         } else if let fallback = thread.shell.latestVisibleMessage,
@@ -328,7 +374,7 @@ struct ThreadDetailView: View {
                 rawText: fallback.text,
                 defaultExpanded: true
             )
-            .id("latest-msg")
+            .id(fallback.id)
         } else if isLoading {
             ProgressView()
                 .frame(maxWidth: .infinity)
@@ -391,8 +437,8 @@ struct ThreadDetailView: View {
     private func scrollToInitialTarget(proxy: ScrollViewProxy) {
         if detail?.pendingRequest != nil || detail?.hasUnresolvedRequest == true || thread?.shell.needsAttention == true {
             proxy.scrollTo("pending-card", anchor: .top)
-        } else if let msgs = detail?.latestMessages, msgs.count > 1 {
-            proxy.scrollTo("latest-msg", anchor: .top)
+        } else if let msgs = detail?.latestMessages, msgs.count > 1 || history.hasOlder, let last = msgs.last {
+            proxy.scrollTo(last.id, anchor: .top)
         }
     }
 
@@ -611,6 +657,7 @@ struct ThreadDetailView: View {
                     reply.finishSend(accepted: true)
                     WKInterfaceDevice.current().play(.success)
                     guard reply.text.isEmpty else { return }
+                    scrolledManually = false
                     switch delivery {
                     case .steer: deliveryNotice = "Steer requested"
                     case .queue: deliveryNotice = "Queue requested"
@@ -626,11 +673,30 @@ struct ThreadDetailView: View {
         }
     }
 
+    private func loadOlderMessages() async {
+        defer { loadingHistory = false }
+        guard let thread else { return }
+        historyFailed = false
+        do {
+            // Activity-only pages can be empty. Keep following the cursor, but
+            // limit consecutive reads on the Watch for a single scroll gesture.
+            for _ in 0..<3 where history.needsPage {
+                guard let cursor = history.cursor else { break }
+                let page = try await store.loadThreadHistory(for: thread, cursor: cursor)
+                guard !Task.isCancelled, cursor == history.cursor else { return }
+                try history.prepend(page, for: cursor)
+            }
+            preserveAfterPrepend = history.revealOlder() || !history.hasOlder
+        } catch {
+            if !Task.isCancelled { historyFailed = true }
+        }
+    }
+
     private func reloadDetail() async {
         guard let thread else { return }
         if detail == nil, let cached = store.cachedDetail(for: thread.id) {
-            // Cached messages can render immediately. Wait for fresh decisions.
-            detail = LoadedThreadDetail(latestMessages: cached.latestMessages, pendingRequest: nil, activeWork: cached.activeWork)
+            detail = cached
+            history.refresh(cached, preservingPosition: false)
         }
         loadGeneration += 1
         let generation = loadGeneration
@@ -639,6 +705,7 @@ struct ThreadDetailView: View {
         do {
             let fresh = try await store.loadThreadDetail(for: thread)
             guard !Task.isCancelled, generation == loadGeneration else { return }
+            history.refresh(fresh, preservingPosition: scrolledManually)
             detail = fresh
             loadError = nil
         } catch {

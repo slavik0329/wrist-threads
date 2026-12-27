@@ -200,6 +200,47 @@ extension WatchUITests {
     }
 
     @MainActor
+    func testScrollThroughThreadHistory() {
+        let app = demo("history")
+        func row(_ number: Int) -> XCUIElement { app.staticTexts["Message \(number)"] }
+        XCTAssertTrue(row(24).waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(row(24).wait(for: \.isHittable, toEqual: true, timeout: 3), app.debugDescription)
+        XCTAssertFalse(row(18).exists)
+        var previousPosition: CGFloat?
+        for first in [19, 13, 7] {
+            for _ in 0..<4 {
+                app.swipeDown()
+                if row(first - 1).waitForExistence(timeout: 1.5) { break }
+            }
+            XCTAssertTrue(row(first - 1).waitForExistence(timeout: 3), app.debugDescription)
+            XCTAssertTrue(row(first).isHittable, app.debugDescription)
+            if let previousPosition {
+                XCTAssertEqual(row(first).frame.midY, previousPosition, accuracy: 2)
+            }
+            previousPosition = row(first).frame.midY
+            XCTAssertLessThan(row(first - 1).frame.midY, row(first).frame.midY)
+        }
+        app.swipeDown()
+        XCTAssertTrue(row(1).wait(for: \.isHittable, toEqual: true, timeout: 3), app.debugDescription)
+        XCTAssertFalse(app.buttons["Earlier messages"].exists)
+        for _ in 0..<6 where !row(24).isHittable { app.swipeUp() }
+        XCTAssertTrue(row(24).isHittable, app.debugDescription)
+    }
+
+    @MainActor
+    func testCrownLoadsEarlierMessages() {
+        let app = demo("history")
+        XCTAssertTrue(app.staticTexts["Message 24"].wait(for: \.isHittable, toEqual: true, timeout: 12))
+        let earlier = app.staticTexts["Message 18"]
+        XCTAssertFalse(earlier.exists)
+        for _ in 0..<3 {
+            XCUIDevice.shared.rotateDigitalCrown(delta: -1)
+            if earlier.waitForExistence(timeout: 1.5) { break }
+        }
+        XCTAssertTrue(earlier.exists, app.debugDescription)
+    }
+
+    @MainActor
     func testFinalResponseArrivesWithoutManualRefresh() {
         let app = demo("finishing")
         let result = app.staticTexts["Final checks passed."]

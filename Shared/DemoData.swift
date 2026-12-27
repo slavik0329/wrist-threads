@@ -211,8 +211,25 @@ enum DemoData {
         ]
     }
 
+    private static func historyMessages(_ range: ClosedRange<Int>) -> [ConversationMessageRecord] {
+        range.map { number in
+            ConversationMessageRecord(id: "m-\(number)", role: number.isMultiple(of: 2) ? "assistant" : "user",
+                                      text: "Message \(number)", createdAt: nil, updatedAt: nil)
+        }
+    }
+
+    static func history(cursor: String) -> ThreadHistoryPage {
+        if cursor == "second" {
+            return ThreadHistoryPage(messages: historyMessages(7...12), nextCursor: "first")
+        }
+        return ThreadHistoryPage(messages: historyMessages(1...6), nextCursor: nil)
+    }
+
     static func detail(for threadId: String) -> LoadedThreadDetail {
         let screen = ProcessInfo.processInfo.environment["WRISTTHREADS_SCREEN"]
+        if screen == "history" {
+            return LoadedThreadDetail(latestMessages: historyMessages(13...24), historyCursor: "second", pendingRequest: nil)
+        }
         if screen == "images" || screen == "image-offline" {
             let upload = ConversationMessageRecord(id: "photo", role: "user", text: "", createdAt: nil, updatedAt: nil,
                 images: [ThreadImage(source: .attachment("photo"), label: "Original")])

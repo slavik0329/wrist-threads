@@ -140,7 +140,19 @@ actor T3Client {
             data = try await authenticatedGet(urlString: fullURL, env: env, includeProtocolHeader: true)
         }
         let snapshot = try decode(ThreadDetailSnapshotResponse.self, from: data)
-        return Self.extractDetail(from: snapshot.projection)
+        return Self.extractDetail(from: snapshot.projection,
+                                  historyCursor: snapshot.hasMoreHistory == false ? nil : snapshot.historyCursor)
+    }
+
+    func fetchThreadHistory(for env: PairedEnvironment, threadId: String, cursor: String) async throws -> ThreadHistoryPage {
+        let encodedId = threadId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadId
+        let endpoint = "\(env.httpBaseURL)/api/orchestration/threads/\(encodedId)/history"
+        var components = URLComponents(string: endpoint)
+        components?.queryItems = [URLQueryItem(name: "cursor", value: cursor),
+                                  URLQueryItem(name: "view", value: "conversation")]
+        guard let url = components?.url else { throw T3ClientError.invalidURL(endpoint) }
+        let data = try await authenticatedGet(urlString: url.absoluteString, env: env, includeProtocolHeader: true)
+        return try decode(ThreadHistoryPage.self, from: data)
     }
 
     func mintWebSocketConnectionURL(for env: PairedEnvironment) async throws -> URL {
@@ -257,7 +269,7 @@ actor T3Client {
         return Data(body.utf8)
     }
 
-    static func extractDetail(from projection: ThreadProjection) -> LoadedThreadDetail {
+    static func extractDetail(from projection: ThreadProjection, historyCursor: String? = nil) -> LoadedThreadDetail {
         let allMessages = projection.messages ?? []
         let queued = (projection.runs ?? []).filter { $0.status == "queued" }.sorted {
             ($0.queuePosition ?? $0.ordinal ?? 0) < ($1.queuePosition ?? $1.ordinal ?? 0)
@@ -269,11 +281,7 @@ actor T3Client {
                   !message.text.isEmpty else { return nil }
             return QueuedReply(id: run.id, text: message.text)
         }
-        let visibleMessages = allMessages.filter { msg in
-            !queuedIDs.contains(msg.id) && (msg.role == "user" || msg.role == "assistant") &&
-            (!msg.images.isEmpty || !msg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-        let messages = visibleMessages.suffix(6)
+        let messages = allMessages.filter { !queuedIDs.contains($0.id) && $0.isConversationMessage }
         let requests = projection.runtimeRequests
         let pending = requests?.filter { $0.status == "pending" } ?? []
         var resolved: ResolvedPendingRequest?
@@ -318,7 +326,8 @@ actor T3Client {
         }
 
         return LoadedThreadDetail(
-            latestMessages: Array(messages),
+            latestMessages: messages,
+            historyCursor: historyCursor,
             toolImages: recentImages,
             queuedReplies: replies,
             pendingRequest: resolved,
